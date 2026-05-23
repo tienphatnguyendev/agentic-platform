@@ -1,0 +1,19 @@
+{
+  "card_id": "risk_document_review_demo",
+  "card_version": "v1",
+  "status": "ready_for_uat",
+  "app_namespace": "fund_ops.investor_onboarding.document_review_app",
+  "risk_level": "medium",
+  "human_review_required": true,
+  "reviewer_group": "business_reviewer",
+  "sensitive_data_declarations": [
+    {
+      "field_path": "extracted_fields[*].value",
+      "redaction_level": "reference_only",
+      "allow_in_audit_metadata": false,
+      "allow_in_mlflow_traces": false,
+      "allow_in_dashboard_metrics": false,
+      "allow_in_evaluation_exports": false
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "policy_version": "policy_v1",
+  "environment": "dev",
+  "apps": [
+    {
+      "app_namespace": "fund_ops.investor_onboarding.document_review_app",
+      "active": true,
+      "model_routes": ["fund_ops.investor_onboarding.claude_route"],
+      "prompt_versions": ["fund_ops.investor_onboarding.subscription_doc_prompt_v1"],
+      "allowed_tools": [],
+      "review_required_for": ["medium", "high"]
+    }
+  ],
+  "permissions": [
+    {
+      "actor_id": "user_1",
+      "permission": "Use App",
+      "app_namespace": "fund_ops.investor_onboarding.document_review_app"
+    },
+    {
+      "actor_id": "reviewer_1",
+      "permission": "Review Output",
+      "app_namespace": "fund_ops.investor_onboarding.document_review_app"
+    }
+  ]
+}

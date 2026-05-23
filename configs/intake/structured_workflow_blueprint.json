@@ -1,0 +1,6 @@
+{
+  "blueprint_id": "structured_workflow_blueprint",
+  "maturity": "starter_blueprint",
+  "intended_use_cases": ["checklist_automation", "form_to_output_processing"],
+  "hardening_gaps": ["workflow-specific schema", "optional tool policy", "evaluation fixtures"]
+}

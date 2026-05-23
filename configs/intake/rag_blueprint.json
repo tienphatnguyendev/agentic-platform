@@ -1,0 +1,6 @@
+{
+  "blueprint_id": "internal_knowledge_rag_blueprint",
+  "maturity": "starter_blueprint",
+  "intended_use_cases": ["policy_qa", "procedure_lookup"],
+  "hardening_gaps": ["knowledge source connector", "retrieval evaluator", "review UI configuration"]
+}

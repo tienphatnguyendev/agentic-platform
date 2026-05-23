@@ -1,0 +1,37 @@
+{
+  "profiles": [
+    {
+      "profile_id": "subscription_document_checking",
+      "profile_version": "v1",
+      "active": true,
+      "allowed_environments": ["dev", "staging_uat"],
+      "display_name": "Subscription Document Checking",
+      "output_schema_version": "document_review_output_v1",
+      "risk_default": "medium",
+      "reviewer_group": "business_reviewer",
+      "allowed_file_types": ["pdf", "docx", "txt"]
+    },
+    {
+      "profile_id": "onboarding_checklist_support",
+      "profile_version": "v1",
+      "active": true,
+      "allowed_environments": ["dev", "staging_uat"],
+      "display_name": "Onboarding Checklist Support",
+      "output_schema_version": "document_review_output_v1",
+      "risk_default": "medium",
+      "reviewer_group": "business_reviewer",
+      "allowed_file_types": ["pdf", "docx", "txt"]
+    },
+    {
+      "profile_id": "compliance_style_review_assistance",
+      "profile_version": "v1",
+      "active": true,
+      "allowed_environments": ["dev", "staging_uat"],
+      "display_name": "Compliance-Style Review Assistance",
+      "output_schema_version": "document_review_output_v1",
+      "risk_default": "medium",
+      "reviewer_group": "business_reviewer",
+      "allowed_file_types": ["pdf", "docx", "txt"]
+    }
+  ]
+}

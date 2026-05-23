@@ -1,0 +1,28 @@
+{
+  "pack_id": "document_review_default",
+  "version": "2026.05",
+  "hard_gates": [
+    "schema_validity",
+    "required_fields",
+    "evidence_coverage",
+    "integration_checks",
+    "latency"
+  ],
+  "soft_gates": ["factuality_score", "cost_usd"],
+  "required_fields": [
+    "decision",
+    "summary",
+    "evidence_chunk_ids"
+  ],
+  "latency_threshold_ms": 2000,
+  "warning_thresholds": {
+    "factuality_score_min": 0.8,
+    "cost_usd_max": 0.25
+  },
+  "minimum_phase_2_cases": 20,
+  "candidate_promotion_requirements": [
+    "redaction_check",
+    "dedupe_check",
+    "dataset_owner_approval"
+  ]
+}

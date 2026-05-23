@@ -1,0 +1,20 @@
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    environment:
+      PYTHONPATH: /app/platform:/app/backend
+      AGENTIC_ENVIRONMENT: dev
+    ports:
+      - "8000:8000"
+  streamlit:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    command: ["python", "frontend/streamlit_app/app.py"]
+    environment:
+      PYTHONPATH: /app/platform:/app/backend
+      AGENTIC_ENVIRONMENT: dev
+    ports:
+      - "8501:8501"

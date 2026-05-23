@@ -1,0 +1,19 @@
+{
+  "app_identity": {
+    "app_name": "Document Review Assistant",
+    "namespace": "fund_ops.investor_onboarding.document_review_app",
+    "contract_version": "v1",
+    "selected_template": "document_review",
+    "environment": "staging_uat",
+    "contract_status": "ready_for_uat"
+  },
+  "prompt_and_model": {
+    "prompt_namespace": "fund_ops.investor_onboarding.subscription_doc_prompt_v1",
+    "approved_claude_route": "fund_ops.investor_onboarding.claude_route",
+    "trace_id_required": true
+  },
+  "human_review": {
+    "review_required": true,
+    "reviewer_roles": ["business_reviewer"]
+  }
+}

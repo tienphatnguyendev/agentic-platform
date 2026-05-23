@@ -1,0 +1,14 @@
+{
+  "intake_id": "intake_document_review_demo",
+  "status": "approved_for_hardening",
+  "prototype_spec": {
+    "prototype_name": "Document Review Assistant Demo",
+    "business_problem": "Reduce manual review time for document packets.",
+    "target_users": ["business_reviewer"],
+    "input_types": ["document"],
+    "output_types": ["review_summary", "structured_extraction"],
+    "success_metrics": ["approval_rate", "estimated_time_saved"]
+  },
+  "risk_card": "configs/intake/sample_risk_card.json",
+  "ai_app_contract": "configs/intake/sample_ai_app_contract.json"
+}
