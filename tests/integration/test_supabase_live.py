@@ -27,9 +27,25 @@ class SupabaseLiveTests(unittest.TestCase):
         self._run_ids = []
 
     def tearDown(self):
+        # FKs are NO ACTION so child rows must be deleted before the parent.
+        child_tables = [
+            "workflow_state_transitions",
+            "review_records",
+            "evaluation_candidates",
+            "write_action_records",
+            "audit_events",
+            "output_evidence_links",
+            "ai_outputs",
+            "model_calls",
+            "document_chunks",
+            "documents",
+        ]
         for run_id in self._run_ids:
             try:
-                self.store.client.table("workflow_runs").delete().eq("workflow_run_id", run_id).execute()
+                c = self.store.client
+                for table in child_tables:
+                    c.table(table).delete().eq("workflow_run_id", run_id).execute()
+                c.table("workflow_runs").delete().eq("workflow_run_id", run_id).execute()
             except Exception:
                 pass
 
