@@ -16,21 +16,90 @@ class _FakeSupabaseTable:
         self.table_name = table_name
         self.sink = sink
         self.op_log = op_log
+        self.mode = "select"
         self.payload = None
+        self.filters = []
+        self.selected_columns = None
+        self.limit_size = None
+        self.upsert_kwargs = {}
 
     def insert(self, payload):
+        self.mode = "insert"
         self.payload = payload
         self.op_log.setdefault(self.table_name, []).append("insert")
         return self
 
-    def upsert(self, payload):
+    def upsert(self, payload, **kwargs):
+        self.mode = "upsert"
         self.payload = payload
+        self.upsert_kwargs = kwargs
         self.op_log.setdefault(self.table_name, []).append("upsert")
         return self
 
+    def update(self, payload):
+        self.mode = "update"
+        self.payload = payload
+        self.op_log.setdefault(self.table_name, []).append("update")
+        return self
+
+    def select(self, columns):
+        self.selected_columns = columns
+        return self
+
+    def eq(self, column, value):
+        self.filters.append((column, value))
+        return self
+
+    def limit(self, size):
+        self.limit_size = size
+        return self
+
     def execute(self):
-        self.sink.setdefault(self.table_name, []).append(self.payload)
-        return _FakeSupabaseResult([self.payload])
+        rows = self.sink.setdefault(self.table_name, [])
+        if self.mode == "insert":
+            rows.append(self.payload)
+            return _FakeSupabaseResult([self.payload])
+        if self.mode == "upsert":
+            conflict_key = self.upsert_kwargs.get("on_conflict")
+            if conflict_key:
+                conflict_value = self.payload.get(conflict_key)
+                for index, row in enumerate(rows):
+                    if row.get(conflict_key) == conflict_value:
+                        rows[index] = self.payload
+                        return _FakeSupabaseResult([self.payload])
+            rows.append(self.payload)
+            return _FakeSupabaseResult([self.payload])
+        if self.mode == "update":
+            if not self.filters:
+                return _FakeSupabaseResult([])
+            column, value = self.filters[-1]
+            updated = []
+            for index, row in enumerate(rows):
+                if row.get(column) == value:
+                    merged = dict(row)
+                    merged.update(self.payload)
+                    rows[index] = merged
+                    updated.append(merged)
+            if self.selected_columns:
+                columns = [c.strip() for c in self.selected_columns.split(",")]
+                if columns == ["*"]:
+                    projected = updated
+                else:
+                    projected = [{k: row[k] for k in columns if k in row} for row in updated]
+                return _FakeSupabaseResult(projected)
+            return _FakeSupabaseResult(updated)
+
+        # select path
+        result_rows = rows
+        for column, value in self.filters:
+            result_rows = [row for row in result_rows if row.get(column) == value]
+        if self.limit_size is not None:
+            result_rows = result_rows[: self.limit_size]
+        if self.selected_columns:
+            columns = [c.strip() for c in self.selected_columns.split(",")]
+            if columns != ["*"]:
+                result_rows = [{k: row[k] for k in columns if k in row} for row in result_rows]
+        return _FakeSupabaseResult(result_rows)
 
 
 class _FakeSupabaseClient:
@@ -42,7 +111,7 @@ class _FakeSupabaseClient:
         return _FakeSupabaseTable(table_name, self.sink, self.op_log)
 
 
-class SupabaseUpsertPathTests(unittest.TestCase):
+class SupabaseUpdatePathTests(unittest.TestCase):
     def _make_store_and_run(self):
         client = _FakeSupabaseClient()
         store = SupabasePlatformStore(client=client)
@@ -60,27 +129,27 @@ class SupabaseUpsertPathTests(unittest.TestCase):
         )
         return client, store, run
 
-    def test_update_processing_state_uses_upsert(self):
+    def test_update_processing_state_uses_update(self):
         client, store, run = self._make_store_and_run()
         store.update_processing_state(run.workflow_run_id, "user_1", ProcessingState.TEXT_EXTRACTED)
-        self.assertIn("upsert", client.op_log.get("workflow_runs", []))
+        self.assertIn("update", client.op_log.get("workflow_runs", []))
 
-    def test_update_review_status_uses_upsert_for_workflow_run(self):
+    def test_update_review_status_uses_update_for_workflow_run(self):
         client, store, run = self._make_store_and_run()
         store.update_review_status(run.workflow_run_id, "reviewer_1", ReviewStatus.APPROVED)
-        self.assertIn("upsert", client.op_log.get("workflow_runs", []))
+        self.assertIn("update", client.op_log.get("workflow_runs", []))
 
-    def test_comment_on_review_uses_upsert_for_workflow_run(self):
+    def test_comment_on_review_uses_update_for_workflow_run(self):
         client, store, run = self._make_store_and_run()
         store.comment_on_review(run.workflow_run_id, "reviewer_1", "Looks fine")
-        self.assertIn("upsert", client.op_log.get("workflow_runs", []))
+        self.assertIn("update", client.op_log.get("workflow_runs", []))
 
-    def test_mark_evaluation_candidate_uses_upsert_for_workflow_run(self):
+    def test_mark_evaluation_candidate_uses_update_for_workflow_run(self):
         client, store, run = self._make_store_and_run()
         store.mark_evaluation_candidate(run.workflow_run_id, "reviewer_1", "output_001")
-        self.assertIn("upsert", client.op_log.get("workflow_runs", []))
+        self.assertIn("update", client.op_log.get("workflow_runs", []))
 
-    def test_transition_write_action_uses_upsert(self):
+    def test_transition_write_action_uses_update(self):
         client, store, run = self._make_store_and_run()
         wa = store.create_write_action(
             workflow_run_id=run.workflow_run_id,
@@ -96,15 +165,32 @@ class SupabaseUpsertPathTests(unittest.TestCase):
             actor_id="reviewer_1",
             next_state=WriteActionState.CONFIRMATION_REQUIRED,
         )
-        self.assertIn("upsert", client.op_log.get("write_action_records", []))
+        self.assertIn("update", client.op_log.get("write_action_records", []))
 
     def test_review_records_and_evaluation_candidates_still_use_insert(self):
-        """review_records and evaluation_candidates are always new rows — must NOT use upsert."""
+        """review_records and evaluation_candidates are always new rows — must NOT use update."""
         client, store, run = self._make_store_and_run()
         store.update_review_status(run.workflow_run_id, "reviewer_1", ReviewStatus.APPROVED)
         store.mark_evaluation_candidate(run.workflow_run_id, "reviewer_1", "output_001")
-        self.assertNotIn("upsert", client.op_log.get("review_records", []))
-        self.assertNotIn("upsert", client.op_log.get("evaluation_candidates", []))
+        self.assertNotIn("update", client.op_log.get("review_records", []))
+        self.assertNotIn("update", client.op_log.get("evaluation_candidates", []))
+
+    def test_create_workflow_run_uses_upsert_with_explicit_conflict_target(self):
+        client = _FakeSupabaseClient()
+        store = SupabasePlatformStore(client=client)
+        store.create_workflow_run(
+            app_namespace="fund_ops.investor_onboarding.document_review_app",
+            environment=Environment.DEV,
+            profile_id="subscription_document_checking",
+            profile_version="v1",
+            prompt_version="prompt_v1",
+            risk_level=RiskLevel.MEDIUM,
+            policy_version="policy_v1",
+            uploader_id="user_1",
+            business_owner="owner_1",
+            technical_owner="tech_1",
+        )
+        self.assertIn("upsert", client.op_log.get("workflow_runs", []))
 
 
 class SupabaseMlflowAdapterTests(unittest.TestCase):

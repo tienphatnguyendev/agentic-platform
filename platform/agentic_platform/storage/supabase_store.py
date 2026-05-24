@@ -45,8 +45,22 @@ class SupabasePlatformStore(InMemoryPlatformStore):
     def _insert(self, table: str, payload: Dict[str, Any]) -> None:
         self.client.table(table).insert(_serialize(payload)).execute()
 
-    def _upsert(self, table: str, payload: Dict[str, Any]) -> None:
-        self.client.table(table).upsert(_serialize(payload)).execute()
+    def _upsert(self, table: str, payload: Dict[str, Any], *, on_conflict: str | None = None) -> None:
+        query = self.client.table(table)
+        serialized = _serialize(payload)
+        if on_conflict:
+            query.upsert(serialized, on_conflict=on_conflict).execute()
+            return
+        query.upsert(serialized).execute()
+
+    def _update_existing(self, table: str, pk_column: str, payload: Dict[str, Any]) -> None:
+        serialized = _serialize(payload)
+        pk_value = serialized.get(pk_column)
+        if pk_value is None:
+            raise ValueError(f"Missing primary key {pk_column} for update on {table}")
+        response = self.client.table(table).update(serialized).eq(pk_column, pk_value).select(pk_column).execute()
+        if not getattr(response, "data", None):
+            raise RuntimeError(f"Expected existing row in {table} for {pk_column}={pk_value}, but none matched")
 
     def create_workflow_run(self, **kwargs: Any):
         # Temporarily disable remote writes so the parent can build the in-memory
@@ -58,7 +72,7 @@ class SupabasePlatformStore(InMemoryPlatformStore):
         finally:
             self._supabase_writes_enabled = True
         try:
-            self._upsert("workflow_runs", asdict(run))
+            self._upsert("workflow_runs", asdict(run), on_conflict="workflow_run_id")
             # Flush transitions buffered while writes were disabled.
             for transition in self._pending_transitions:
                 self._insert("workflow_state_transitions", asdict(transition))
@@ -78,23 +92,23 @@ class SupabasePlatformStore(InMemoryPlatformStore):
 
     def update_processing_state(self, workflow_run_id: str, actor_id: str, next_state):
         super().update_processing_state(workflow_run_id, actor_id, next_state)
-        self._upsert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+        self._update_existing("workflow_runs", "workflow_run_id", asdict(self.workflow_runs[workflow_run_id]))
 
     def update_review_status(self, workflow_run_id: str, actor_id: str, next_status, comment=None):
         review = super().update_review_status(workflow_run_id, actor_id, next_status, comment)
-        self._upsert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+        self._update_existing("workflow_runs", "workflow_run_id", asdict(self.workflow_runs[workflow_run_id]))
         self._insert("review_records", asdict(review))
         return review
 
     def comment_on_review(self, workflow_run_id: str, actor_id: str, comment: str):
         review = super().comment_on_review(workflow_run_id, actor_id, comment)
-        self._upsert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+        self._update_existing("workflow_runs", "workflow_run_id", asdict(self.workflow_runs[workflow_run_id]))
         self._insert("review_records", asdict(review))
         return review
 
     def mark_evaluation_candidate(self, workflow_run_id: str, actor_id: str, output_id: str):
         candidate = super().mark_evaluation_candidate(workflow_run_id, actor_id, output_id)
-        self._upsert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+        self._update_existing("workflow_runs", "workflow_run_id", asdict(self.workflow_runs[workflow_run_id]))
         self._insert("evaluation_candidates", asdict(candidate))
         return candidate
 
@@ -124,7 +138,7 @@ class SupabasePlatformStore(InMemoryPlatformStore):
 
     def transition_write_action(self, **kwargs: Any):
         record = super().transition_write_action(**kwargs)
-        self._upsert("write_action_records", asdict(record))
+        self._update_existing("write_action_records", "write_action_id", asdict(record))
         return record
 
     def emit_audit(self, **kwargs: Any):
