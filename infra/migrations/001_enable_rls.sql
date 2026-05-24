@@ -1,0 +1,11 @@
+ALTER TABLE public.workflow_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.documents ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.document_chunks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.model_calls ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ai_outputs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.output_evidence_links ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.review_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.evaluation_candidates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.workflow_state_transitions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.write_action_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.audit_events ENABLE ROW LEVEL SECURITY;
