@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import uuid
 from dataclasses import asdict, is_dataclass
 from enum import Enum
 from typing import Any, Dict
@@ -25,6 +26,12 @@ class SupabasePlatformStore(InMemoryPlatformStore):
     def __init__(self, client: Any) -> None:
         super().__init__()
         self.client = client
+        self._supabase_writes_enabled = True
+        self._pending_transitions: list = []
+
+    def next_id(self, prefix: str) -> str:
+        """Override to use UUIDs so IDs are globally unique across test runs and processes."""
+        return f"{prefix}_{uuid.uuid4().hex}"
 
     @classmethod
     def from_credentials(cls, *, url: str, service_role_key: str) -> "SupabasePlatformStore":
@@ -42,8 +49,19 @@ class SupabasePlatformStore(InMemoryPlatformStore):
         self.client.table(table).upsert(_serialize(payload)).execute()
 
     def create_workflow_run(self, **kwargs: Any):
-        run = super().create_workflow_run(**kwargs)
-        self._insert("workflow_runs", asdict(run))
+        # Temporarily disable remote writes so the parent can build the in-memory
+        # run (which also fires record_transition). We then persist the run row
+        # first and replay the buffered transition, preserving FK ordering.
+        self._supabase_writes_enabled = False
+        try:
+            run = super().create_workflow_run(**kwargs)
+        finally:
+            self._supabase_writes_enabled = True
+        self._upsert("workflow_runs", asdict(run))
+        # Flush any transitions buffered while writes were disabled.
+        for transition in self._pending_transitions:
+            self._insert("workflow_state_transitions", asdict(transition))
+        self._pending_transitions.clear()
         return run
 
     def add_document(self, run, filename: str, content_type: str, content: bytes):
@@ -92,7 +110,10 @@ class SupabasePlatformStore(InMemoryPlatformStore):
 
     def record_transition(self, workflow_run_id: str, actor_id: str, field_name: str, previous_value: str, next_value: str, environment):
         super().record_transition(workflow_run_id, actor_id, field_name, previous_value, next_value, environment)
-        self._insert("workflow_state_transitions", asdict(self.workflow_state_transitions[-1]))
+        if self._supabase_writes_enabled:
+            self._insert("workflow_state_transitions", asdict(self.workflow_state_transitions[-1]))
+        else:
+            self._pending_transitions.append(self.workflow_state_transitions[-1])
 
     def create_write_action(self, **kwargs: Any):
         record = super().create_write_action(**kwargs)
