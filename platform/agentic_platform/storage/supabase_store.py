@@ -57,11 +57,13 @@ class SupabasePlatformStore(InMemoryPlatformStore):
             run = super().create_workflow_run(**kwargs)
         finally:
             self._supabase_writes_enabled = True
-        self._upsert("workflow_runs", asdict(run))
-        # Flush any transitions buffered while writes were disabled.
-        for transition in self._pending_transitions:
-            self._insert("workflow_state_transitions", asdict(transition))
-        self._pending_transitions.clear()
+        try:
+            self._upsert("workflow_runs", asdict(run))
+            # Flush transitions buffered while writes were disabled.
+            for transition in self._pending_transitions:
+                self._insert("workflow_state_transitions", asdict(transition))
+        finally:
+            self._pending_transitions.clear()
         return run
 
     def add_document(self, run, filename: str, content_type: str, content: bytes):
