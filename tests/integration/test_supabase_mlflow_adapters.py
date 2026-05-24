@@ -1,6 +1,6 @@
 import unittest
 
-from agentic_platform.contracts.enums import Environment, RiskLevel
+from agentic_platform.contracts.enums import Environment, ProcessingState, ReviewStatus, RiskLevel, WriteActionState
 from agentic_platform.observability.mlflow_adapter import NoOpTraceRecorder
 from agentic_platform.storage.models import OutputEvidenceLink
 from agentic_platform.storage.supabase_store import SupabasePlatformStore
@@ -12,13 +12,20 @@ class _FakeSupabaseResult:
 
 
 class _FakeSupabaseTable:
-    def __init__(self, table_name, sink) -> None:
+    def __init__(self, table_name, sink, op_log) -> None:
         self.table_name = table_name
         self.sink = sink
+        self.op_log = op_log
         self.payload = None
 
     def insert(self, payload):
         self.payload = payload
+        self.op_log.setdefault(self.table_name, []).append("insert")
+        return self
+
+    def upsert(self, payload):
+        self.payload = payload
+        self.op_log.setdefault(self.table_name, []).append("upsert")
         return self
 
     def execute(self):
@@ -29,9 +36,75 @@ class _FakeSupabaseTable:
 class _FakeSupabaseClient:
     def __init__(self) -> None:
         self.sink = {}
+        self.op_log = {}
 
     def table(self, table_name):
-        return _FakeSupabaseTable(table_name, self.sink)
+        return _FakeSupabaseTable(table_name, self.sink, self.op_log)
+
+
+class SupabaseUpsertPathTests(unittest.TestCase):
+    def _make_store_and_run(self):
+        client = _FakeSupabaseClient()
+        store = SupabasePlatformStore(client=client)
+        run = store.create_workflow_run(
+            app_namespace="fund_ops.investor_onboarding.document_review_app",
+            environment=Environment.DEV,
+            profile_id="subscription_document_checking",
+            profile_version="v1",
+            prompt_version="prompt_v1",
+            risk_level=RiskLevel.MEDIUM,
+            policy_version="policy_v1",
+            uploader_id="user_1",
+            business_owner="owner_1",
+            technical_owner="tech_1",
+        )
+        return client, store, run
+
+    def test_update_processing_state_uses_upsert(self):
+        client, store, run = self._make_store_and_run()
+        store.update_processing_state(run.workflow_run_id, "user_1", ProcessingState.TEXT_EXTRACTED)
+        self.assertIn("upsert", client.op_log.get("workflow_runs", []))
+
+    def test_update_review_status_uses_upsert_for_workflow_run(self):
+        client, store, run = self._make_store_and_run()
+        store.update_review_status(run.workflow_run_id, "reviewer_1", ReviewStatus.APPROVED)
+        self.assertIn("upsert", client.op_log.get("workflow_runs", []))
+
+    def test_comment_on_review_uses_upsert_for_workflow_run(self):
+        client, store, run = self._make_store_and_run()
+        store.comment_on_review(run.workflow_run_id, "reviewer_1", "Looks fine")
+        self.assertIn("upsert", client.op_log.get("workflow_runs", []))
+
+    def test_mark_evaluation_candidate_uses_upsert_for_workflow_run(self):
+        client, store, run = self._make_store_and_run()
+        store.mark_evaluation_candidate(run.workflow_run_id, "reviewer_1", "output_001")
+        self.assertIn("upsert", client.op_log.get("workflow_runs", []))
+
+    def test_transition_write_action_uses_upsert(self):
+        client, store, run = self._make_store_and_run()
+        wa = store.create_write_action(
+            workflow_run_id=run.workflow_run_id,
+            app_namespace="fund_ops.investor_onboarding.document_review_app",
+            tool_namespace="fund_ops.investor_onboarding.crm_write",
+            target_system="crm",
+            payload_reference="s3://bucket/payload.json",
+            expected_effect="update_crm_record",
+            proposer_actor_id="user_1",
+        )
+        store.transition_write_action(
+            write_action_id=wa.write_action_id,
+            actor_id="reviewer_1",
+            next_state=WriteActionState.CONFIRMATION_REQUIRED,
+        )
+        self.assertIn("upsert", client.op_log.get("write_action_records", []))
+
+    def test_review_records_and_evaluation_candidates_still_use_insert(self):
+        """review_records and evaluation_candidates are always new rows — must NOT use upsert."""
+        client, store, run = self._make_store_and_run()
+        store.update_review_status(run.workflow_run_id, "reviewer_1", ReviewStatus.APPROVED)
+        store.mark_evaluation_candidate(run.workflow_run_id, "reviewer_1", "output_001")
+        self.assertNotIn("upsert", client.op_log.get("review_records", []))
+        self.assertNotIn("upsert", client.op_log.get("evaluation_candidates", []))
 
 
 class SupabaseMlflowAdapterTests(unittest.TestCase):

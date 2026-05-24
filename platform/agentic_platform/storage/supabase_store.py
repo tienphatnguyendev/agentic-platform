@@ -38,6 +38,9 @@ class SupabasePlatformStore(InMemoryPlatformStore):
     def _insert(self, table: str, payload: Dict[str, Any]) -> None:
         self.client.table(table).insert(_serialize(payload)).execute()
 
+    def _upsert(self, table: str, payload: Dict[str, Any]) -> None:
+        self.client.table(table).upsert(_serialize(payload)).execute()
+
     def create_workflow_run(self, **kwargs: Any):
         run = super().create_workflow_run(**kwargs)
         self._insert("workflow_runs", asdict(run))
@@ -55,23 +58,23 @@ class SupabasePlatformStore(InMemoryPlatformStore):
 
     def update_processing_state(self, workflow_run_id: str, actor_id: str, next_state):
         super().update_processing_state(workflow_run_id, actor_id, next_state)
-        self._insert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+        self._upsert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
 
     def update_review_status(self, workflow_run_id: str, actor_id: str, next_status, comment=None):
         review = super().update_review_status(workflow_run_id, actor_id, next_status, comment)
-        self._insert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+        self._upsert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
         self._insert("review_records", asdict(review))
         return review
 
     def comment_on_review(self, workflow_run_id: str, actor_id: str, comment: str):
         review = super().comment_on_review(workflow_run_id, actor_id, comment)
-        self._insert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+        self._upsert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
         self._insert("review_records", asdict(review))
         return review
 
     def mark_evaluation_candidate(self, workflow_run_id: str, actor_id: str, output_id: str):
         candidate = super().mark_evaluation_candidate(workflow_run_id, actor_id, output_id)
-        self._insert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+        self._upsert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
         self._insert("evaluation_candidates", asdict(candidate))
         return candidate
 
@@ -98,7 +101,7 @@ class SupabasePlatformStore(InMemoryPlatformStore):
 
     def transition_write_action(self, **kwargs: Any):
         record = super().transition_write_action(**kwargs)
-        self._insert("write_action_records", asdict(record))
+        self._upsert("write_action_records", asdict(record))
         return record
 
     def emit_audit(self, **kwargs: Any):
