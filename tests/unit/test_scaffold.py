@@ -42,6 +42,28 @@ class ScaffoldTests(unittest.TestCase):
         self.assertIn("Secret scan high-confidence patterns", workflow)
         self.assertNotIn("|| true", workflow)
 
+    def test_env_example_includes_runtime_config_contract(self) -> None:
+        env_example = (ROOT / ".env.example").read_text()
+
+        self.assertIn("AGENTIC_ENVIRONMENT=", env_example)
+        self.assertIn("PLATFORM_STORE_BACKEND=", env_example)
+        self.assertIn("SUPABASE_URL=", env_example)
+        self.assertIn("SUPABASE_SERVICE_ROLE_KEY=", env_example)
+        self.assertIn("MLFLOW_TRACKING_URI=", env_example)
+        self.assertIn("GATEWAY_MODEL_MODE=", env_example)
+        self.assertIn("POLICY_VERSION=", env_example)
+
+    def test_docker_compose_uses_env_driven_runtime_contract(self) -> None:
+        compose = (ROOT / "infra/docker-compose.yml").read_text()
+
+        self.assertIn("AGENTIC_ENVIRONMENT: ${AGENTIC_ENVIRONMENT:-dev}", compose)
+        self.assertIn("PLATFORM_STORE_BACKEND: ${PLATFORM_STORE_BACKEND:-memory}", compose)
+        self.assertIn("SUPABASE_URL: ${SUPABASE_URL:-}", compose)
+        self.assertIn("SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}", compose)
+        self.assertIn("MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-}", compose)
+        self.assertIn("GATEWAY_MODEL_MODE: ${GATEWAY_MODEL_MODE:-mock}", compose)
+        self.assertIn("POLICY_VERSION: ${POLICY_VERSION:-policy_v1}", compose)
+
 
 if __name__ == "__main__":
     unittest.main()

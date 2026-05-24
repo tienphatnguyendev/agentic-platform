@@ -5,7 +5,13 @@ services:
       dockerfile: infra/Dockerfile
     environment:
       PYTHONPATH: /app/platform:/app/backend
-      AGENTIC_ENVIRONMENT: dev
+      AGENTIC_ENVIRONMENT: ${AGENTIC_ENVIRONMENT:-dev}
+      PLATFORM_STORE_BACKEND: ${PLATFORM_STORE_BACKEND:-memory}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
+      MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-}
+      GATEWAY_MODEL_MODE: ${GATEWAY_MODEL_MODE:-mock}
+      POLICY_VERSION: ${POLICY_VERSION:-policy_v1}
     ports:
       - "8000:8000"
   streamlit:
@@ -15,6 +21,12 @@ services:
     command: ["python", "frontend/streamlit_app/app.py"]
     environment:
       PYTHONPATH: /app/platform:/app/backend
-      AGENTIC_ENVIRONMENT: dev
+      AGENTIC_ENVIRONMENT: ${AGENTIC_ENVIRONMENT:-dev}
+      PLATFORM_STORE_BACKEND: ${PLATFORM_STORE_BACKEND:-memory}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
+      MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-}
+      GATEWAY_MODEL_MODE: ${GATEWAY_MODEL_MODE:-mock}
+      POLICY_VERSION: ${POLICY_VERSION:-policy_v1}
     ports:
       - "8501:8501"

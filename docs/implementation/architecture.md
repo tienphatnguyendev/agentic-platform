@@ -20,3 +20,11 @@ sample intake fixture
 ```
 
 Supabase-shaped records are represented by repository interfaces and an in-memory test double for Phase 1. MLflow is represented by trace URIs until the concrete service is wired.
+
+Runtime selection now flows through env-driven configuration:
+
+- `PLATFORM_STORE_BACKEND=memory|supabase` selects `InMemoryPlatformStore` or `SupabasePlatformStore`
+- `GATEWAY_MODEL_MODE=mock|real` selects `MockModelProvider` or `RealModeModelProvider`
+- `MLFLOW_TRACKING_URI` enables `MlflowTraceRecorder`; otherwise `NoOpTraceRecorder` is used
+
+The gateway contract shape is stable across modes; only provider wiring changes.

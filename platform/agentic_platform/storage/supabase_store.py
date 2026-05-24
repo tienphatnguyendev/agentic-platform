@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+from dataclasses import asdict, is_dataclass
+from enum import Enum
+from typing import Any, Dict
+
+from agentic_platform.storage.memory import InMemoryPlatformStore
+
+
+def _serialize(value: Any) -> Any:
+    if isinstance(value, Enum):
+        return value.value
+    if is_dataclass(value):
+        return _serialize(asdict(value))
+    if isinstance(value, dict):
+        return {key: _serialize(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_serialize(item) for item in value]
+    return value
+
+
+class SupabasePlatformStore(InMemoryPlatformStore):
+    """Supabase-backed store that keeps an in-memory mirror for local workflows."""
+
+    def __init__(self, client: Any) -> None:
+        super().__init__()
+        self.client = client
+
+    @classmethod
+    def from_credentials(cls, *, url: str, service_role_key: str) -> "SupabasePlatformStore":
+        try:
+            from supabase import create_client
+        except ModuleNotFoundError as exc:
+            raise RuntimeError("supabase package is required to use SupabasePlatformStore") from exc
+
+        return cls(client=create_client(url, service_role_key))
+
+    def _insert(self, table: str, payload: Dict[str, Any]) -> None:
+        self.client.table(table).insert(_serialize(payload)).execute()
+
+    def create_workflow_run(self, **kwargs: Any):
+        run = super().create_workflow_run(**kwargs)
+        self._insert("workflow_runs", asdict(run))
+        return run
+
+    def add_document(self, run, filename: str, content_type: str, content: bytes):
+        record = super().add_document(run, filename, content_type, content)
+        self._insert("documents", asdict(record))
+        return record
+
+    def add_chunk(self, document, text: str, order: int):
+        chunk = super().add_chunk(document, text, order)
+        self._insert("document_chunks", asdict(chunk))
+        return chunk
+
+    def update_processing_state(self, workflow_run_id: str, actor_id: str, next_state):
+        super().update_processing_state(workflow_run_id, actor_id, next_state)
+        self._insert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+
+    def update_review_status(self, workflow_run_id: str, actor_id: str, next_status, comment=None):
+        review = super().update_review_status(workflow_run_id, actor_id, next_status, comment)
+        self._insert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+        self._insert("review_records", asdict(review))
+        return review
+
+    def comment_on_review(self, workflow_run_id: str, actor_id: str, comment: str):
+        review = super().comment_on_review(workflow_run_id, actor_id, comment)
+        self._insert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+        self._insert("review_records", asdict(review))
+        return review
+
+    def mark_evaluation_candidate(self, workflow_run_id: str, actor_id: str, output_id: str):
+        candidate = super().mark_evaluation_candidate(workflow_run_id, actor_id, output_id)
+        self._insert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+        self._insert("evaluation_candidates", asdict(candidate))
+        return candidate
+
+    def record_model_call(self, record):
+        super().record_model_call(record)
+        self._insert("model_calls", asdict(record))
+
+    def record_ai_output(self, output):
+        super().record_ai_output(output)
+        self._insert("ai_outputs", asdict(output))
+
+    def record_evidence_link(self, link):
+        super().record_evidence_link(link)
+        self._insert("output_evidence_links", asdict(link))
+
+    def record_transition(self, workflow_run_id: str, actor_id: str, field_name: str, previous_value: str, next_value: str, environment):
+        super().record_transition(workflow_run_id, actor_id, field_name, previous_value, next_value, environment)
+        self._insert("workflow_state_transitions", asdict(self.workflow_state_transitions[-1]))
+
+    def create_write_action(self, **kwargs: Any):
+        record = super().create_write_action(**kwargs)
+        self._insert("write_action_records", asdict(record))
+        return record
+
+    def transition_write_action(self, **kwargs: Any):
+        record = super().transition_write_action(**kwargs)
+        self._insert("write_action_records", asdict(record))
+        return record
+
+    def emit_audit(self, **kwargs: Any):
+        event = super().emit_audit(**kwargs)
+        self._insert("audit_events", asdict(event))
+        return event

@@ -1,14 +1,25 @@
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
+
+from agentic_platform.runtime.config import RuntimeConfig, load_runtime_config
 
 
-def health_payload() -> Dict[str, str]:
+def _default_runtime_config() -> RuntimeConfig:
+    return load_runtime_config()
+
+
+def health_payload(config: Optional[RuntimeConfig] = None) -> Dict[str, str]:
+    runtime = config or _default_runtime_config()
     return {
         "status": "ok",
         "service": "agentic-platform-api",
-        "source_of_truth": "supabase",
-        "evidence_layer": "mlflow",
+        "source_of_truth": runtime.source_of_truth,
+        "evidence_layer": runtime.evidence_layer,
+        "environment": runtime.environment.value,
+        "store_backend": runtime.store_backend.value,
+        "gateway_model_mode": runtime.gateway_model_mode.value,
+        "policy_version": runtime.policy_version,
     }
 
 
