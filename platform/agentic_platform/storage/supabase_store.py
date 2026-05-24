@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import uuid
 from dataclasses import asdict, is_dataclass
 from enum import Enum
 from typing import Any, Dict
@@ -25,6 +26,12 @@ class SupabasePlatformStore(InMemoryPlatformStore):
     def __init__(self, client: Any) -> None:
         super().__init__()
         self.client = client
+        self._supabase_writes_enabled = True
+        self._pending_transitions: list = []
+
+    def next_id(self, prefix: str) -> str:
+        """Override to use UUIDs so IDs are globally unique across test runs and processes."""
+        return f"{prefix}_{uuid.uuid4().hex}"
 
     @classmethod
     def from_credentials(cls, *, url: str, service_role_key: str) -> "SupabasePlatformStore":
@@ -38,9 +45,39 @@ class SupabasePlatformStore(InMemoryPlatformStore):
     def _insert(self, table: str, payload: Dict[str, Any]) -> None:
         self.client.table(table).insert(_serialize(payload)).execute()
 
+    def _upsert(self, table: str, payload: Dict[str, Any], *, on_conflict: str | None = None) -> None:
+        query = self.client.table(table)
+        serialized = _serialize(payload)
+        if on_conflict:
+            query.upsert(serialized, on_conflict=on_conflict).execute()
+            return
+        query.upsert(serialized).execute()
+
+    def _update_existing(self, table: str, pk_column: str, payload: Dict[str, Any]) -> None:
+        serialized = _serialize(payload)
+        pk_value = serialized.get(pk_column)
+        if pk_value is None:
+            raise ValueError(f"Missing primary key {pk_column} for update on {table}")
+        response = self.client.table(table).update(serialized).eq(pk_column, pk_value).select(pk_column).execute()
+        if not getattr(response, "data", None):
+            raise RuntimeError(f"Expected existing row in {table} for {pk_column}={pk_value}, but none matched")
+
     def create_workflow_run(self, **kwargs: Any):
-        run = super().create_workflow_run(**kwargs)
-        self._insert("workflow_runs", asdict(run))
+        # Temporarily disable remote writes so the parent can build the in-memory
+        # run (which also fires record_transition). We then persist the run row
+        # first and replay the buffered transition, preserving FK ordering.
+        self._supabase_writes_enabled = False
+        try:
+            run = super().create_workflow_run(**kwargs)
+        finally:
+            self._supabase_writes_enabled = True
+        try:
+            self._upsert("workflow_runs", asdict(run), on_conflict="workflow_run_id")
+            # Flush transitions buffered while writes were disabled.
+            for transition in self._pending_transitions:
+                self._insert("workflow_state_transitions", asdict(transition))
+        finally:
+            self._pending_transitions.clear()
         return run
 
     def add_document(self, run, filename: str, content_type: str, content: bytes):
@@ -55,23 +92,23 @@ class SupabasePlatformStore(InMemoryPlatformStore):
 
     def update_processing_state(self, workflow_run_id: str, actor_id: str, next_state):
         super().update_processing_state(workflow_run_id, actor_id, next_state)
-        self._insert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+        self._update_existing("workflow_runs", "workflow_run_id", asdict(self.workflow_runs[workflow_run_id]))
 
     def update_review_status(self, workflow_run_id: str, actor_id: str, next_status, comment=None):
         review = super().update_review_status(workflow_run_id, actor_id, next_status, comment)
-        self._insert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+        self._update_existing("workflow_runs", "workflow_run_id", asdict(self.workflow_runs[workflow_run_id]))
         self._insert("review_records", asdict(review))
         return review
 
     def comment_on_review(self, workflow_run_id: str, actor_id: str, comment: str):
         review = super().comment_on_review(workflow_run_id, actor_id, comment)
-        self._insert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+        self._update_existing("workflow_runs", "workflow_run_id", asdict(self.workflow_runs[workflow_run_id]))
         self._insert("review_records", asdict(review))
         return review
 
     def mark_evaluation_candidate(self, workflow_run_id: str, actor_id: str, output_id: str):
         candidate = super().mark_evaluation_candidate(workflow_run_id, actor_id, output_id)
-        self._insert("workflow_runs", asdict(self.workflow_runs[workflow_run_id]))
+        self._update_existing("workflow_runs", "workflow_run_id", asdict(self.workflow_runs[workflow_run_id]))
         self._insert("evaluation_candidates", asdict(candidate))
         return candidate
 
@@ -89,7 +126,10 @@ class SupabasePlatformStore(InMemoryPlatformStore):
 
     def record_transition(self, workflow_run_id: str, actor_id: str, field_name: str, previous_value: str, next_value: str, environment):
         super().record_transition(workflow_run_id, actor_id, field_name, previous_value, next_value, environment)
-        self._insert("workflow_state_transitions", asdict(self.workflow_state_transitions[-1]))
+        if self._supabase_writes_enabled:
+            self._insert("workflow_state_transitions", asdict(self.workflow_state_transitions[-1]))
+        else:
+            self._pending_transitions.append(self.workflow_state_transitions[-1])
 
     def create_write_action(self, **kwargs: Any):
         record = super().create_write_action(**kwargs)
@@ -98,7 +138,7 @@ class SupabasePlatformStore(InMemoryPlatformStore):
 
     def transition_write_action(self, **kwargs: Any):
         record = super().transition_write_action(**kwargs)
-        self._insert("write_action_records", asdict(record))
+        self._update_existing("write_action_records", "write_action_id", asdict(record))
         return record
 
     def emit_audit(self, **kwargs: Any):

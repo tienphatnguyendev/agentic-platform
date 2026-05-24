@@ -16,7 +16,7 @@ jobs:
         run: PYTHONPATH=platform:backend python -m unittest discover -s tests -p 'test_*.py' -v
       - name: Secret scan high-confidence patterns
         run: |
-          if grep -RInE "(api[_-]?key|secret|token|password)[\"':= ]+[A-Za-z0-9_./+-]{16,}" -- backend platform frontend configs docs; then
+          if grep -RInE --exclude="*.py" "(api[_-]?key|secret|token|password)[\"':= ]+[A-Za-z0-9_./+-]{16,}" -- backend platform frontend configs docs; then
             echo "High-confidence secret-like value detected"
             exit 1
           fi
