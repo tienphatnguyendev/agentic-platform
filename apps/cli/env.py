@@ -55,7 +55,7 @@ def classify_value(key: str, value: str | None) -> SecretStatus:
     if normalized.lower() in SAMPLE_VALUES:
         return SecretStatus.SAMPLE
 
-    if key.endswith("_URL") and normalized.startswith("http"):
+    if key.endswith(("_URL", "_URI")) and normalized.startswith("http"):
         if not normalized.startswith(LOCAL_PREFIXES):
             return SecretStatus.NON_LOCAL_LOOKING
 

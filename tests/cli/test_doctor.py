@@ -63,3 +63,24 @@ def test_doctor_reports_missing_env_file() -> None:
 
     assert not report.ok
     assert any("Copy .env.example to .env" in issue for issue in report.issues)
+
+
+def test_doctor_warns_on_remote_mlflow_tracking_uri() -> None:
+    runner = FakeRunner(
+        {
+            ("docker", "info"): CommandResult(("docker", "info"), 0, "ok", ""),
+            ("supabase", "--version"): CommandResult(("supabase", "--version"), 0, "1.0.0", ""),
+        }
+    )
+
+    report = run_doctor(
+        runner=runner,
+        env_values={
+            "LOCAL_MODEL_MODE": "dry_run",
+            "MLFLOW_TRACKING_URI": "https://mlflow.example.com",
+        },
+        check_ports=False,
+    )
+
+    assert report.ok
+    assert any("MLFLOW_TRACKING_URI points outside localhost" in warning for warning in report.warnings)

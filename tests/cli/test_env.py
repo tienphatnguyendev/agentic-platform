@@ -27,6 +27,8 @@ def test_classify_value_reports_missing_sample_set_and_remote_url() -> None:
     assert classify_value("LITELLM_MASTER_KEY", "change-me") == SecretStatus.SAMPLE
     assert classify_value("SUPABASE_URL", "http://localhost:54321") == SecretStatus.SET
     assert classify_value("SUPABASE_URL", "https://example.supabase.co") == SecretStatus.NON_LOCAL_LOOKING
+    assert classify_value("MLFLOW_TRACKING_URI", "http://localhost:5000") == SecretStatus.SET
+    assert classify_value("MLFLOW_TRACKING_URI", "https://mlflow.example.com") == SecretStatus.NON_LOCAL_LOOKING
 
 
 def test_public_env_summary_never_includes_raw_secret_values() -> None:
