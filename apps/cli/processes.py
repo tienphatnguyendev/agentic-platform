@@ -5,6 +5,14 @@ from pathlib import Path
 import subprocess
 
 
+def _coerce_text(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode()
+    return value
+
+
 @dataclass(frozen=True)
 class CommandResult:
     args: tuple[str, ...]
@@ -34,8 +42,9 @@ class CommandRunner:
             return CommandResult(
                 tuple(args),
                 124,
-                exc.stdout or "",
-                f"Command timed out after {exc.timeout} seconds",
+                _coerce_text(exc.stdout),
+                _coerce_text(exc.stderr)
+                or f"Command timed out after {exc.timeout} seconds",
             )
         except OSError as exc:
             return CommandResult(tuple(args), 1, "", str(exc))

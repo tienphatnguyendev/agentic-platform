@@ -57,3 +57,21 @@ def test_command_runner_returns_structured_result_for_timeout(monkeypatch) -> No
     assert result.returncode == 124
     assert not result.ok
     assert "timed out" in result.stderr
+
+
+def test_command_runner_decodes_timeout_output(monkeypatch) -> None:
+    def raise_timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(
+            cmd=["docker", "info"],
+            timeout=1,
+            output=b"partial stdout",
+            stderr=b"partial stderr",
+        )
+
+    monkeypatch.setattr(subprocess, "run", raise_timeout)
+
+    result = CommandRunner().run(["docker", "info"], timeout=1)
+
+    assert result.returncode == 124
+    assert result.stdout == "partial stdout"
+    assert result.stderr == "partial stderr"
