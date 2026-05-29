@@ -45,10 +45,13 @@ def is_secret_key(key: str) -> bool:
 
 
 def classify_value(key: str, value: str | None) -> SecretStatus:
-    if value is None or value == "":
+    if value is None:
         return SecretStatus.MISSING
 
     normalized = value.strip()
+    if normalized == "":
+        return SecretStatus.MISSING
+
     if normalized.lower() in SAMPLE_VALUES:
         return SecretStatus.SAMPLE
 
