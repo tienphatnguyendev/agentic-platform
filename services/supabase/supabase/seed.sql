@@ -24,14 +24,29 @@ on conflict (connector_name) do update set
   connector_mode = excluded.connector_mode,
   enabled = excluded.enabled;
 
-insert into prototypes (name, namespace, display_name, owner_actor_id, model_alias, risk_level) values
-  ('support_agent', 'support.local.support_agent', 'Support Agent', 'local_builder', 'support.fast', 'low')
+insert into prototypes (
+  name,
+  namespace,
+  display_name,
+  owner_actor_id,
+  model_alias,
+  risk_level,
+  enabled,
+  environment,
+  data_classification,
+  auth_required
+) values
+  ('support_agent', 'support.local.support_agent', 'Support Agent', 'local_builder', 'support.fast', 'low', true, 'dev', 'sample', true)
 on conflict (name) do update set
   namespace = excluded.namespace,
   display_name = excluded.display_name,
   owner_actor_id = excluded.owner_actor_id,
   model_alias = excluded.model_alias,
-  risk_level = excluded.risk_level;
+  risk_level = excluded.risk_level,
+  enabled = excluded.enabled,
+  environment = excluded.environment,
+  data_classification = excluded.data_classification,
+  auth_required = excluded.auth_required;
 
 insert into prototype_permissions (prototype_name, actor_id, permission) values
   ('support_agent', 'local_builder', 'chat'),

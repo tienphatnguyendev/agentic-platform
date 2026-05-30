@@ -31,6 +31,9 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = [
+  "supabase_live: requires the local Supabase stack and service role key",
+]
 
 [tool.setuptools.packages.find]
 include = ["apps*", "platform_sdk*"]

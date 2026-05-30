@@ -1,0 +1,132 @@
+alter table prototypes
+  add column if not exists enabled boolean not null default true,
+  add column if not exists environment text not null default 'dev',
+  add column if not exists data_classification text not null default 'sample',
+  add column if not exists auth_required boolean not null default true,
+  add column if not exists active_version_id text;
+
+create table if not exists prototype_versions (
+  prototype_version_id text primary key,
+  prototype_name text not null references prototypes(name),
+  namespace text not null,
+  fingerprint text not null,
+  manifest_snapshot jsonb not null,
+  source_snapshot jsonb not null,
+  status text not null check (status in ('active', 'inactive', 'registration_failed')),
+  created_at timestamptz not null default now(),
+  registered_at timestamptz not null default now(),
+  unique (prototype_name, fingerprint)
+);
+
+create table if not exists prototype_model_routes (
+  route_id text primary key,
+  prototype_name text not null references prototypes(name),
+  prototype_version_id text not null references prototype_versions(prototype_version_id),
+  model_alias text not null references model_aliases(alias),
+  litellm_virtual_key_ref text not null,
+  enabled boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists prototype_tools (
+  prototype_tool_id text primary key,
+  prototype_name text not null references prototypes(name),
+  prototype_version_id text not null references prototype_versions(prototype_version_id),
+  tool_name text not null,
+  tool_kind text not null check (tool_kind in ('database', 'service', 'event')),
+  tool_mode text not null check (tool_mode in ('read', 'proposed_write', 'local_custom_event')),
+  connector_name text not null references connectors(connector_name),
+  connector_action text not null,
+  created_at timestamptz not null default now(),
+  unique (prototype_version_id, tool_name)
+);
+
+create table if not exists local_sessions (
+  session_id text primary key,
+  actor_id text not null references local_identities(actor_id),
+  environment text not null default 'dev',
+  created_at timestamptz not null default now(),
+  expires_at timestamptz
+);
+
+create table if not exists prototype_runs (
+  prototype_run_id text primary key,
+  trace_id text not null,
+  prototype_name text not null references prototypes(name),
+  prototype_namespace text not null,
+  prototype_version_id text not null references prototype_versions(prototype_version_id),
+  actor_id text not null references local_identities(actor_id),
+  session_id text not null references local_sessions(session_id),
+  environment text not null default 'dev',
+  model_alias text not null references model_aliases(alias),
+  route_id text not null references prototype_model_routes(route_id),
+  status text not null check (status in ('created', 'running', 'succeeded', 'failed', 'cancelled')),
+  error_code text,
+  mlflow_run_id text,
+  mlflow_trace_id text,
+  started_at timestamptz not null default now(),
+  completed_at timestamptz
+);
+
+create table if not exists chat_messages (
+  message_id text primary key,
+  prototype_run_id text not null references prototype_runs(prototype_run_id),
+  role text not null check (role in ('user', 'assistant', 'system', 'tool')),
+  content_redacted text not null,
+  metadata_snapshot jsonb not null default '{}'::jsonb,
+  status text not null check (status in ('created', 'succeeded', 'failed')),
+  error_code text,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists model_calls (
+  model_call_id text primary key,
+  prototype_run_id text not null references prototype_runs(prototype_run_id),
+  prototype_version_id text not null references prototype_versions(prototype_version_id),
+  actor_id text not null references local_identities(actor_id),
+  trace_id text not null,
+  model_alias text not null references model_aliases(alias),
+  route_id text not null references prototype_model_routes(route_id),
+  litellm_virtual_key_ref text not null,
+  litellm_request_id text,
+  status text not null check (status in ('attempted', 'succeeded', 'failed', 'denied')),
+  error_code text,
+  request_metadata jsonb not null default '{}'::jsonb,
+  response_metadata jsonb not null default '{}'::jsonb,
+  started_at timestamptz not null default now(),
+  completed_at timestamptz
+);
+
+create table if not exists audit_events (
+  audit_event_id text primary key,
+  event_type text not null,
+  prototype_name text,
+  prototype_namespace text,
+  prototype_version_id text,
+  prototype_run_id text,
+  actor_id text,
+  trace_id text,
+  environment text not null default 'dev',
+  status text not null check (status in ('attempted', 'succeeded', 'failed', 'denied')),
+  error_code text,
+  metadata_snapshot jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_prototype_versions_name_status
+  on prototype_versions (prototype_name, status);
+
+create index if not exists idx_prototype_model_routes_version
+  on prototype_model_routes (prototype_version_id, enabled);
+
+create index if not exists idx_prototype_runs_version
+  on prototype_runs (prototype_version_id, started_at desc);
+
+create index if not exists idx_chat_messages_run
+  on chat_messages (prototype_run_id, created_at);
+
+create index if not exists idx_model_calls_run
+  on model_calls (prototype_run_id, started_at);
+
+create index if not exists idx_audit_events_run
+  on audit_events (prototype_run_id, created_at);
