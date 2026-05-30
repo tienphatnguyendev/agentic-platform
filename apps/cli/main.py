@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 
+import apps.cli.dev
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="platform")
@@ -19,10 +21,20 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     try:
-        parser.parse_args(argv)
+        args = parser.parse_args(argv)
     except SystemExit as exc:
         return int(exc.code)
-    return 0
+
+    if args.command == "dev":
+        dispatch = {
+            "doctor": apps.cli.dev.dev_doctor,
+            "up": apps.cli.dev.dev_up,
+            "down": apps.cli.dev.dev_down,
+            "status": apps.cli.dev.dev_status,
+        }
+        return dispatch[args.dev_command]()
+
+    return 1
 
 
 if __name__ == "__main__":

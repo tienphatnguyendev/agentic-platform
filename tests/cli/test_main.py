@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+import apps.cli.dev
 from apps.cli.main import build_parser, main
 
 
@@ -27,3 +28,24 @@ def test_main_rejects_unknown_command(capsys: pytest.CaptureFixture[str]) -> Non
     captured = capsys.readouterr()
     assert exit_code == 2
     assert "invalid choice" in captured.err
+
+
+def test_main_dispatches_dev_commands(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    def command(name: str):
+        def _inner() -> int:
+            calls.append(name)
+            return 0
+
+        return _inner
+
+    monkeypatch.setattr(apps.cli.dev, "dev_doctor", command("doctor"))
+    monkeypatch.setattr(apps.cli.dev, "dev_up", command("up"))
+    monkeypatch.setattr(apps.cli.dev, "dev_down", command("down"))
+    monkeypatch.setattr(apps.cli.dev, "dev_status", command("status"))
+
+    for dev_command in ("doctor", "up", "down", "status"):
+        assert main(["dev", dev_command]) == 0
+
+    assert calls == ["doctor", "up", "down", "status"]
