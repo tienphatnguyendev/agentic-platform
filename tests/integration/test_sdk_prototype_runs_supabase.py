@@ -1,12 +1,101 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
+from pathlib import Path
+from typing import TypeVar
 
+import httpx
 import pytest
+from postgrest.exceptions import APIError
 from supabase import Client, create_client
 
 
 pytestmark = pytest.mark.supabase_live
+
+ResponseT = TypeVar("ResponseT")
+MIGRATION_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "services"
+    / "supabase"
+    / "supabase"
+    / "migrations"
+    / "0002_sdk_prototype_runs.sql"
+)
+RUNTIME_TABLE_COLUMNS = {
+    "prototype_versions": (
+        "prototype_version_id",
+        "prototype_name",
+        "namespace",
+        "fingerprint",
+        "manifest_snapshot",
+        "source_snapshot",
+        "status",
+    ),
+    "prototype_model_routes": (
+        "route_id",
+        "prototype_name",
+        "prototype_version_id",
+        "model_alias",
+        "litellm_virtual_key_ref",
+        "enabled",
+    ),
+    "prototype_tools": (
+        "prototype_tool_id",
+        "prototype_name",
+        "prototype_version_id",
+        "tool_name",
+        "tool_kind",
+        "tool_mode",
+        "connector_name",
+        "connector_action",
+    ),
+    "local_sessions": ("session_id", "actor_id", "environment", "expires_at"),
+    "prototype_runs": (
+        "prototype_run_id",
+        "trace_id",
+        "prototype_name",
+        "prototype_namespace",
+        "prototype_version_id",
+        "actor_id",
+        "session_id",
+        "environment",
+        "model_alias",
+        "route_id",
+        "status",
+    ),
+    "chat_messages": (
+        "message_id",
+        "prototype_run_id",
+        "role",
+        "content_redacted",
+        "metadata_snapshot",
+        "status",
+    ),
+    "model_calls": (
+        "model_call_id",
+        "prototype_run_id",
+        "prototype_version_id",
+        "actor_id",
+        "trace_id",
+        "model_alias",
+        "route_id",
+        "litellm_virtual_key_ref",
+        "status",
+    ),
+    "audit_events": (
+        "audit_event_id",
+        "event_type",
+        "prototype_name",
+        "prototype_namespace",
+        "prototype_version_id",
+        "prototype_run_id",
+        "actor_id",
+        "trace_id",
+        "status",
+        "metadata_snapshot",
+    ),
+}
 
 
 def _supabase() -> Client:
@@ -17,8 +106,76 @@ def _supabase() -> Client:
     return create_client(url, key)
 
 
-def test_sdk_run_schema_tables_exist() -> None:
-    client = _supabase()
+def _execute_or_skip(operation: Callable[[], ResponseT], resource: str) -> ResponseT:
+    try:
+        return operation()
+    except httpx.RequestError as exc:
+        pytest.skip(f"local Supabase unavailable while querying {resource}: {exc}")
+    except APIError as exc:
+        if exc.code in {"PGRST000", "PGRST001", "PGRST002"}:
+            pytest.skip(f"local Supabase unavailable while querying {resource}: {exc.message}")
+        raise
+
+
+def _raise(error: Exception) -> Callable[[], object]:
+    def raise_error() -> object:
+        raise error
+
+    return raise_error
+
+
+def test_execute_or_skip_skips_when_supabase_is_unreachable() -> None:
+    with pytest.raises(pytest.skip.Exception):
+        _execute_or_skip(_raise(httpx.ConnectError("connection refused")), "test_table")
+
+
+def test_execute_or_skip_skips_postgrest_unavailable_errors() -> None:
+    error = APIError(
+        {
+            "message": "Database connection error",
+            "code": "PGRST000",
+            "hint": None,
+            "details": None,
+        }
+    )
+
+    with pytest.raises(pytest.skip.Exception):
+        _execute_or_skip(_raise(error), "test_table")
+
+
+def test_execute_or_skip_preserves_schema_api_errors() -> None:
+    error = APIError(
+        {
+            "message": "relation public.prototype_runs does not exist",
+            "code": "42P01",
+            "hint": None,
+            "details": None,
+        }
+    )
+
+    with pytest.raises(APIError):
+        _execute_or_skip(_raise(error), "prototype_runs")
+
+
+def test_migration_hardens_route_run_model_call_integrity() -> None:
+    sql = MIGRATION_PATH.read_text()
+
+    assert "foreign key (prototype_version_id, prototype_name)" in sql
+    assert "foreign key (prototype_version_id, prototype_name, prototype_namespace)" in sql
+    assert "foreign key (route_id, prototype_name, prototype_version_id, model_alias)" in sql
+    assert "foreign key (session_id, actor_id)" in sql
+    assert (
+        "foreign key (prototype_run_id, prototype_version_id, actor_id, trace_id, model_alias, route_id)"
+        in sql
+    )
+    assert (
+        "foreign key (route_id, prototype_version_id, model_alias, litellm_virtual_key_ref)"
+        in sql
+    )
+
+
+def test_migration_enables_rls_without_broad_policies() -> None:
+    sql = MIGRATION_PATH.read_text()
 
     for table in (
         "prototype_versions",
@@ -30,22 +187,69 @@ def test_sdk_run_schema_tables_exist() -> None:
         "model_calls",
         "audit_events",
     ):
-        response = client.table(table).select("*").limit(1).execute()
+        assert f"alter table {table} enable row level security;" in sql
+
+    assert "create policy" not in sql.lower()
+
+
+def test_migration_defines_runtime_lookup_indexes() -> None:
+    sql = MIGRATION_PATH.read_text()
+
+    for index in (
+        "idx_prototype_versions_name_status",
+        "idx_prototype_model_routes_version",
+        "idx_prototype_runs_version",
+        "idx_chat_messages_run",
+        "idx_model_calls_run",
+        "idx_audit_events_run",
+    ):
+        assert f"create index if not exists {index}" in sql
+
+
+def test_sdk_run_schema_tables_exist() -> None:
+    client = _supabase()
+
+    for table, columns in RUNTIME_TABLE_COLUMNS.items():
+        response = _execute_or_skip(
+            lambda table=table, columns=columns: (
+                client.table(table).select(",".join(columns)).limit(1).execute()
+            ),
+            table,
+        )
         assert response.data == [] or isinstance(response.data, list)
 
 
 def test_seed_records_required_by_registration_exist() -> None:
     client = _supabase()
 
-    aliases = client.table("model_aliases").select("alias,enabled").eq("alias", "support.fast").execute()
-    identities = client.table("local_identities").select("actor_id").eq("actor_id", "local_builder").execute()
-    permissions = (
-        client.table("prototype_permissions")
-        .select("prototype_name,actor_id,permission")
-        .eq("prototype_name", "support_agent")
-        .eq("actor_id", "local_builder")
-        .eq("permission", "chat")
-        .execute()
+    aliases = _execute_or_skip(
+        lambda: (
+            client.table("model_aliases")
+            .select("alias,enabled")
+            .eq("alias", "support.fast")
+            .execute()
+        ),
+        "model_aliases",
+    )
+    identities = _execute_or_skip(
+        lambda: (
+            client.table("local_identities")
+            .select("actor_id")
+            .eq("actor_id", "local_builder")
+            .execute()
+        ),
+        "local_identities",
+    )
+    permissions = _execute_or_skip(
+        lambda: (
+            client.table("prototype_permissions")
+            .select("prototype_name,actor_id,permission")
+            .eq("prototype_name", "support_agent")
+            .eq("actor_id", "local_builder")
+            .eq("permission", "chat")
+            .execute()
+        ),
+        "prototype_permissions",
     )
 
     assert aliases.data == [{"alias": "support.fast", "enabled": True}]
