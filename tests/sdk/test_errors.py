@@ -1,4 +1,8 @@
-from platform_sdk.errors import PlatformError
+from platform_sdk.errors import SECRET_KEYS, PlatformError
+
+
+def test_secret_key_markers_are_exposed() -> None:
+    assert SECRET_KEYS == ("secret", "key", "token", "password", "credential")
 
 
 def test_platform_error_serializes_redacted_details() -> None:

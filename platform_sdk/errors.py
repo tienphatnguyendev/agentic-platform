@@ -4,12 +4,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
-_SENSITIVE_KEY_PARTS = ("secret", "key", "token", "password", "credential")
+SECRET_KEYS = ("secret", "key", "token", "password", "credential")
 _REDACTED = "[REDACTED]"
 
 
 def _is_sensitive_key(key: object) -> bool:
-    return isinstance(key, str) and any(part in key.lower() for part in _SENSITIVE_KEY_PARTS)
+    return isinstance(key, str) and any(part in key.lower() for part in SECRET_KEYS)
 
 
 def _redact(value: Any) -> Any:
