@@ -1,15 +1,29 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 from typing import Any
 
 
 SECRET_KEYS = ("secret", "key", "token", "password", "credential")
+_EXTRA_SENSITIVE_KEYS = ("authorization", "cookie")
 _REDACTED = "[REDACTED]"
+_AUTH_VALUE_PATTERN = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
+_SECRET_VALUE_PATTERN = re.compile(r"\bsk-[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def _is_sensitive_key(key: object) -> bool:
-    return isinstance(key, str) and any(part in key.lower() for part in SECRET_KEYS)
+    if not isinstance(key, str):
+        return False
+    normalized = key.lower()
+    return any(part in normalized for part in SECRET_KEYS) or any(
+        part in normalized for part in _EXTRA_SENSITIVE_KEYS
+    )
+
+
+def _redact_string(value: str) -> str:
+    redacted = _AUTH_VALUE_PATTERN.sub(lambda match: f"{match.group(1)} {_REDACTED}", value)
+    return _SECRET_VALUE_PATTERN.sub(_REDACTED, redacted)
 
 
 def _redact(value: Any) -> Any:
@@ -22,6 +36,8 @@ def _redact(value: Any) -> Any:
         return [_redact(item) for item in value]
     if isinstance(value, tuple):
         return tuple(_redact(item) for item in value)
+    if isinstance(value, str):
+        return _redact_string(value)
     return value
 
 
@@ -38,6 +54,7 @@ class PlatformError(Exception):
     details: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        self.message = _redact_string(self.message)
         super().__init__(self.message)
 
     def to_dict(self) -> dict[str, Any]:

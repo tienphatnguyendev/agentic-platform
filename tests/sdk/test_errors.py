@@ -33,3 +33,55 @@ def test_platform_error_serializes_redacted_details() -> None:
             "details": {"secret": "[REDACTED]", "field": "model_alias"},
         }
     }
+
+
+def test_platform_error_redacts_nested_details() -> None:
+    error = PlatformError(
+        error_code="CONFIGURATION_ERROR",
+        message="Missing model route",
+        component="platform_sdk",
+        details={
+            "headers": {
+                "Authorization": "Bearer live-token",
+                "Cookie": "session=abc",
+                "field": "model_alias",
+            },
+            "items": [
+                {"api-key": "sk-live-secret"},
+                {"note": "failed with sk-live-secret"},
+            ],
+        },
+    )
+
+    assert error.to_dict()["error"]["details"] == {
+        "headers": {
+            "Authorization": "[REDACTED]",
+            "Cookie": "[REDACTED]",
+            "field": "model_alias",
+        },
+        "items": [
+            {"api-key": "[REDACTED]"},
+            {"note": "failed with [REDACTED]"},
+        ],
+    }
+
+
+def test_platform_error_redacts_secret_bearing_message_and_detail_strings() -> None:
+    error = PlatformError(
+        error_code="CONFIGURATION_ERROR",
+        message="Provider rejected sk-live-secret with Bearer abc123",
+        component="platform_sdk",
+        details={
+            "reason": "Basic abc123",
+            "normal": "Missing model route",
+        },
+    )
+
+    body = error.to_dict()
+
+    assert error.message == "Provider rejected [REDACTED] with Bearer [REDACTED]"
+    assert body["error"]["message"] == "Provider rejected [REDACTED] with Bearer [REDACTED]"
+    assert body["error"]["details"] == {
+        "reason": "Basic [REDACTED]",
+        "normal": "Missing model route",
+    }

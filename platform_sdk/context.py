@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 import os
+from types import MappingProxyType
 from typing import Iterator
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_serializer, field_validator
 
 
 class PlatformDeps(BaseModel):
@@ -24,7 +26,26 @@ class PlatformDeps(BaseModel):
     mlflow_run_id: str | None = None
     mlflow_trace_id: str | None = None
     request_timeout_ms: int | None = None
-    redaction_policy_snapshot: dict[str, str] | None = None
+    redaction_policy_snapshot: Mapping[str, str] | None = None
+
+    @field_validator("redaction_policy_snapshot", mode="after")
+    @classmethod
+    def _freeze_redaction_policy_snapshot(
+        cls,
+        value: Mapping[str, str] | None,
+    ) -> Mapping[str, str] | None:
+        if value is None:
+            return None
+        return MappingProxyType(dict(value))
+
+    @field_serializer("redaction_policy_snapshot")
+    def _serialize_redaction_policy_snapshot(
+        self,
+        value: Mapping[str, str] | None,
+    ) -> dict[str, str] | None:
+        if value is None:
+            return None
+        return dict(value)
 
 
 _current_deps: ContextVar[PlatformDeps | None] = ContextVar("platform_deps", default=None)

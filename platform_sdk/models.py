@@ -20,7 +20,10 @@ def _proxy_base_url() -> str:
             component="platform_sdk",
             retryable=True,
         )
-    return f"{raw.rstrip('/')}/v1"
+    normalized = raw.rstrip("/")
+    if normalized.endswith("/v1"):
+        return normalized
+    return f"{normalized}/v1"
 
 
 def _env_name_from_ref(ref: str) -> str:
@@ -33,7 +36,16 @@ def _env_name_from_ref(ref: str) -> str:
             retryable=False,
             details={"litellm_virtual_key_ref": ref},
         )
-    return ref[len(prefix) :]
+    env_name = ref[len(prefix) :]
+    if not env_name:
+        raise PlatformError(
+            error_code="CONFIGURATION_ERROR",
+            message="LiteLLM virtual-key reference must include an env var name",
+            component="platform_sdk",
+            retryable=False,
+            details={"litellm_virtual_key_ref": ref},
+        )
+    return env_name
 
 
 def _virtual_key(deps: PlatformDeps) -> str:
