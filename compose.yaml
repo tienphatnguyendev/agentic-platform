@@ -70,7 +70,7 @@ services:
       AGENTIC_ENVIRONMENT: ${AGENTIC_ENVIRONMENT:-dev}
       PLATFORM_API_URL: http://localhost:8000
       LITELLM_PROXY_URL: http://litellm:4000
-      SUPABASE_URL: ${SUPABASE_URL:-http://host.docker.internal:54321}
+      SUPABASE_URL: http://host.docker.internal:54321
       MLFLOW_TRACKING_URI: http://mlflow:5000
       PROMETHEUS_URL: http://prometheus:9090
       GRAFANA_URL: http://grafana:3000

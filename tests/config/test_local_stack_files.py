@@ -42,6 +42,13 @@ def test_dockerfile_platform_sdk_copy_source_is_tracked_package() -> None:
     assert (ROOT / "platform_sdk" / "__init__.py").is_file()
 
 
+def test_compose_keeps_supabase_url_local_even_with_host_env_file() -> None:
+    compose = read("compose.yaml")
+
+    assert "SUPABASE_URL: http://host.docker.internal:54321" in compose
+    assert "${SUPABASE_URL" not in compose
+
+
 def test_litellm_config_seeds_model_aliases_without_provider_keys() -> None:
     config = read("services/litellm/config.yaml")
     for alias in ("support.fast", "support.cheap", "analysis.strong"):
