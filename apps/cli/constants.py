@@ -29,6 +29,7 @@ REQUIRED_PORTS: tuple[PortRequirement, ...] = (
     PortRequirement("supabase-api", "127.0.0.1", 54321),
     PortRequirement("supabase-db", "127.0.0.1", 54322),
     PortRequirement("supabase-studio", "127.0.0.1", 54323),
+    PortRequirement("supabase-inbucket", "127.0.0.1", 54324),
 )
 
 

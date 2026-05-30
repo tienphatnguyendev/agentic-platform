@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from apps.cli.constants import REQUIRED_PORTS
 from apps.cli.doctor import DoctorReport, run_doctor
 from apps.cli.processes import CommandResult
 
@@ -84,3 +85,12 @@ def test_doctor_warns_on_remote_mlflow_tracking_uri() -> None:
 
     assert report.ok
     assert any("MLFLOW_TRACKING_URI points outside localhost" in warning for warning in report.warnings)
+
+
+def test_required_ports_include_supabase_inbucket() -> None:
+    assert any(
+        requirement.service == "supabase-inbucket"
+        and requirement.host == "127.0.0.1"
+        and requirement.port == 54324
+        for requirement in REQUIRED_PORTS
+    )

@@ -85,6 +85,4 @@ def combine_cli_and_http_state(cli_state: HealthState, http_ok: bool | None) -> 
         return cli_state
     if http_ok:
         return HealthState.HEALTHY
-    if cli_state is HealthState.HEALTHY:
-        return HealthState.DEGRADED
-    return cli_state
+    return HealthState.DEGRADED

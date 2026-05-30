@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import re
 
 from apps.cli.commands import docker_compose_command, supabase_command
 from apps.cli.constants import COMPOSE_SERVICES, ENV_FILE, HTTP_SERVICE_URLS
@@ -19,6 +20,12 @@ from apps.cli.processes import CommandResult, CommandRunner
 
 
 HttpProbe = Callable[[str], bool]
+
+JWT_RE = re.compile(r"\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b")
+SECRET_ASSIGNMENT_RE = re.compile(
+    r"\b(service_role|anon_key|SUPABASE_SERVICE_ROLE_KEY)=\S+",
+    re.IGNORECASE,
+)
 
 
 def _runner(runner: CommandRunner | None) -> CommandRunner:
@@ -40,6 +47,15 @@ def _print_doctor_report(report: DoctorReport) -> None:
         print("doctor healthy")
 
 
+def _has_local_only_warning(report: DoctorReport) -> bool:
+    return any("points outside localhost" in warning and "local-only" in warning for warning in report.warnings)
+
+
+def _redact_detail(detail: str) -> str:
+    redacted = JWT_RE.sub("[REDACTED]", detail)
+    return SECRET_ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}=[REDACTED]", redacted)
+
+
 def _run_preflight(
     runner: CommandRunner,
     env_values: dict[str, str] | None,
@@ -56,6 +72,7 @@ def _run_preflight(
 
 def _print_command_failure(name: str, result: CommandResult) -> None:
     detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"
+    detail = _redact_detail(detail)
     print(f"issue {name} failed: {detail}")
 
 
@@ -78,7 +95,7 @@ def dev_up(
     command_runner = _runner(runner)
     report = _run_preflight(command_runner, env_values, check_ports)
     _print_doctor_report(report)
-    if not report.ok:
+    if not report.ok or _has_local_only_warning(report):
         return 1
 
     supabase = command_runner.run(supabase_command("start"), timeout=120)
@@ -132,6 +149,7 @@ def _compose_statuses(compose: CommandResult, http_probe: HttpProbe) -> list[Ser
 def _supabase_status(result: CommandResult) -> ServiceStatus:
     if not result.ok:
         detail = result.stderr.strip() or result.stdout.strip() or "status command failed"
+        detail = _redact_detail(detail)
         return ServiceStatus("supabase", HealthState.UNAVAILABLE, detail)
 
     values = parse_supabase_status(result.stdout)

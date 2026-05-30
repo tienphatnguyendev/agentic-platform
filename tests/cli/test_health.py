@@ -40,7 +40,7 @@ def test_parse_supabase_status_detects_running_services() -> None:
 def test_http_probe_result_augments_cli_state() -> None:
     assert combine_cli_and_http_state(HealthState.HEALTHY, True) == HealthState.HEALTHY
     assert combine_cli_and_http_state(HealthState.HEALTHY, False) == HealthState.DEGRADED
-    assert combine_cli_and_http_state(HealthState.STARTING, False) == HealthState.STARTING
+    assert combine_cli_and_http_state(HealthState.STARTING, False) == HealthState.DEGRADED
     assert combine_cli_and_http_state(HealthState.UNAVAILABLE, True) == HealthState.UNAVAILABLE
 
 

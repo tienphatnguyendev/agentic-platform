@@ -7,7 +7,7 @@ This runbook verifies Milestone 1 with real Docker CLI and Supabase CLI commands
 - Docker Desktop or another Docker-compatible runtime is running.
 - Supabase CLI is installed and on `PATH`.
 - `.env` exists from `.env.example`.
-- Required local ports are free: `3000`, `4000`, `5000`, `8000`, `8501`, `9090`, `54321`, `54322`, and `54323`.
+- Required local ports are free: `3000`, `4000`, `5000`, `8000`, `8501`, `9090`, `54321`, `54322`, `54323`, and `54324`.
 
 ## Smoke Flow
 
