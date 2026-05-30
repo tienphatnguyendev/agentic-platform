@@ -27,7 +27,7 @@ def _runner(runner: CommandRunner | None) -> CommandRunner:
 
 def _env_values(env_values: dict[str, str] | None) -> tuple[dict[str, str], bool]:
     if env_values is not None:
-        return env_values, ENV_FILE.exists()
+        return env_values, True
     return load_env_file(ENV_FILE), ENV_FILE.exists()
 
 

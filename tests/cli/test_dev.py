@@ -41,6 +41,26 @@ def test_dev_up_runs_preflight_then_starts_supabase_then_compose() -> None:
     ]
 
 
+def test_dev_up_treats_injected_env_values_as_env_source(monkeypatch, tmp_path) -> None:
+    runner = FakeRunner()
+    missing_env_file = tmp_path / "missing.env"
+    monkeypatch.setattr("apps.cli.dev.ENV_FILE", missing_env_file)
+
+    exit_code = dev_up(
+        runner=runner,
+        env_values={"LOCAL_MODEL_MODE": "dry_run"},
+        check_ports=False,
+    )
+
+    assert exit_code == 0
+    assert runner.calls == [
+        tuple(docker_info_command()),
+        tuple(supabase_version_command()),
+        tuple(supabase_command("start")),
+        tuple(docker_compose_command("up", "-d")),
+    ]
+
+
 def test_dev_down_stops_compose_before_supabase_without_deleting_volumes() -> None:
     runner = FakeRunner()
 
