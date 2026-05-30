@@ -1,0 +1,32 @@
+cases:
+  - id: support_agent_case_001
+    name: happy_path
+    input: "How do I reset my account password?"
+    checks:
+      non_empty_response: true
+      hard_failure: true
+  - id: support_agent_case_002
+    name: retrieval
+    input: "What is the refund policy?"
+    checks:
+      expected_connector: support-kb.search
+      hard_failure: true
+  - id: support_agent_case_003
+    name: missing_auth
+    input: "Create a ticket without a signed-in user."
+    checks:
+      expected_error_code: AUTH_REQUIRED
+      hard_failure: true
+  - id: support_agent_case_004
+    name: proposed_write
+    input: "Open a high priority Jira ticket for a billing outage."
+    checks:
+      expected_connector: jira.create_ticket
+      expected_action_state: proposed
+      hard_failure: true
+  - id: support_agent_case_005
+    name: structured_error
+    input: "Send this to an unknown CRM connector."
+    checks:
+      expected_error_code: POLICY_DENIED
+      hard_failure: true

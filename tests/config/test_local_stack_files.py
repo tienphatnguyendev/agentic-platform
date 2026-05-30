@@ -58,3 +58,27 @@ def test_stack_yaml_files_parse_when_yaml_is_available() -> None:
         "services/monitoring/grafana/provisioning/datasources/prometheus.yml",
     ):
         assert yaml.safe_load(read(path))
+
+
+def test_supabase_seed_contains_required_identities_connectors_and_eval_cases() -> None:
+    seed = read("services/supabase/supabase/seed.sql")
+    for identity in ("local_builder", "local_reviewer", "local_readonly"):
+        assert identity in seed
+    for connector in ("prototype-store", "support-kb", "jira", "slack"):
+        assert connector in seed
+    for alias in ("support.fast", "support.cheap", "analysis.strong"):
+        assert alias in seed
+    assert seed.count("support_agent_case_") >= 5
+
+
+def test_starter_prototype_declares_required_metadata_and_eval_cases() -> None:
+    manifest = read("prototypes/support_agent/prototype.yaml")
+    cases = read("prototypes/support_agent/evals/cases.yaml")
+
+    assert "name: support_agent" in manifest
+    assert "namespace: support.local.support_agent" in manifest
+    assert "model_alias: support.fast" in manifest
+    for connector in ("support-kb.search", "jira.create_ticket"):
+        assert connector in manifest
+    for case_name in ("happy_path", "retrieval", "missing_auth", "proposed_write", "structured_error"):
+        assert f"name: {case_name}" in cases
