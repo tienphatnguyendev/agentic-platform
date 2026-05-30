@@ -4,6 +4,7 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 .venv/
+*.egg-info/
 *.pyc
 *.pyo
 *.pyd
@@ -17,3 +18,4 @@ htmlcov/
 .coverage
 mlruns/
 data/
+services/supabase/supabase/.temp/
