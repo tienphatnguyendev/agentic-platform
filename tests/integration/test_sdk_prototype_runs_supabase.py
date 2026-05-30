@@ -160,6 +160,9 @@ def test_execute_or_skip_preserves_schema_api_errors() -> None:
 def test_migration_hardens_route_run_model_call_integrity() -> None:
     sql = MIGRATION_PATH.read_text()
 
+    assert "constraint prototypes_active_version_fk" in sql
+    assert "foreign key (active_version_id, name)" in sql
+    assert "deferrable initially deferred" in sql
     assert "foreign key (prototype_version_id, prototype_name)" in sql
     assert "foreign key (prototype_version_id, prototype_name, prototype_namespace)" in sql
     assert "foreign key (route_id, prototype_name, prototype_version_id, model_alias)" in sql
@@ -204,6 +207,10 @@ def test_migration_defines_runtime_lookup_indexes() -> None:
         "idx_audit_events_run",
     ):
         assert f"create index if not exists {index}" in sql
+
+    assert "create unique index if not exists idx_prototype_model_routes_enabled_version_alias" in sql
+    assert "on prototype_model_routes (prototype_version_id, model_alias)" in sql
+    assert "where enabled is true" in sql
 
 
 def test_sdk_run_schema_tables_exist() -> None:

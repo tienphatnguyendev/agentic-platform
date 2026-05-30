@@ -20,6 +20,22 @@ create table if not exists prototype_versions (
   unique (prototype_name, fingerprint)
 );
 
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'prototypes_active_version_fk'
+      and conrelid = 'prototypes'::regclass
+  ) then
+    alter table prototypes
+      add constraint prototypes_active_version_fk
+      foreign key (active_version_id, name)
+      references prototype_versions(prototype_version_id, prototype_name)
+      deferrable initially deferred;
+  end if;
+end $$;
+
 create table if not exists prototype_model_routes (
   route_id text primary key,
   prototype_name text not null,
@@ -147,6 +163,10 @@ create index if not exists idx_prototype_versions_name_status
 
 create index if not exists idx_prototype_model_routes_version
   on prototype_model_routes (prototype_version_id, enabled);
+
+create unique index if not exists idx_prototype_model_routes_enabled_version_alias
+  on prototype_model_routes (prototype_version_id, model_alias)
+  where enabled is true;
 
 create index if not exists idx_prototype_runs_version
   on prototype_runs (prototype_version_id, started_at desc);
