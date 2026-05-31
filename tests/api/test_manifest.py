@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -121,6 +122,29 @@ def test_manifest_rejects_malformed_yaml_with_platform_error(tmp_path: Path) -> 
     assert "YAML" in exc.value.message
 
 
+def test_manifest_rejects_invalid_encoding_with_platform_error(tmp_path: Path) -> None:
+    root = tmp_path / "support_agent"
+    root.mkdir()
+    (root / "prototype.yaml").write_bytes(b"\xff\xfe\xfa")
+
+    with pytest.raises(PlatformError) as exc:
+        load_and_validate_manifest(root, ManifestLookup(FakeLookup()))
+
+    assert exc.value.error_code == "CONFIGURATION_ERROR"
+    assert "encoding" in exc.value.message
+
+
+def test_manifest_rejects_missing_file_with_platform_error(tmp_path: Path) -> None:
+    root = tmp_path / "support_agent"
+    root.mkdir()
+
+    with pytest.raises(PlatformError) as exc:
+        load_and_validate_manifest(root, ManifestLookup(FakeLookup()))
+
+    assert exc.value.error_code == "CONFIGURATION_ERROR"
+    assert "prototype.yaml" in exc.value.message
+
+
 @pytest.mark.parametrize("body", ["not-a-mapping\n", "- name: support_agent\n"])
 def test_manifest_rejects_non_mapping_yaml_with_platform_error(tmp_path: Path, body: str) -> None:
     root = _write_manifest(tmp_path, body)
@@ -155,3 +179,19 @@ def test_manifest_rejects_empty_tool_action(tmp_path: Path) -> None:
 
     assert exc.value.error_code == "CONFIGURATION_ERROR"
     assert "tool" in exc.value.message
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        VALID_MANIFEST.replace("namespace: support.local.support_agent", "namespace: support"),
+        VALID_MANIFEST.replace("support-kb.search", "support-kb."),
+    ],
+)
+def test_manifest_validation_errors_are_json_serializable(tmp_path: Path, body: str) -> None:
+    root = _write_manifest(tmp_path, body)
+
+    with pytest.raises(PlatformError) as exc:
+        load_and_validate_manifest(root, ManifestLookup(FakeLookup()))
+
+    json.dumps(exc.value.to_dict())

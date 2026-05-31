@@ -147,6 +147,8 @@ def _read_manifest(path: Path) -> dict[str, Any]:
         raw = yaml.safe_load(path.read_text()) or {}
     except FileNotFoundError as exc:
         raise _configuration_error("prototype.yaml is required", {"path": str(path)}) from exc
+    except UnicodeDecodeError as exc:
+        raise _configuration_error("prototype.yaml must use valid UTF-8 encoding", {"path": str(path)}) from exc
     except yaml.YAMLError as exc:
         raise _configuration_error("prototype.yaml contains invalid YAML", {"path": str(path)}) from exc
 
@@ -155,10 +157,21 @@ def _read_manifest(path: Path) -> dict[str, Any]:
     return raw
 
 
+def _safe_validation_errors(exc: ValidationError) -> list[dict[str, object]]:
+    return [
+        {
+            "type": str(error.get("type", "validation_error")),
+            "loc": [str(part) for part in error.get("loc", ())],
+            "msg": str(error.get("msg", "validation error")),
+        }
+        for error in exc.errors(include_input=False)
+    ]
+
+
 def _validation_message(exc: ValidationError) -> str:
     fields = []
-    for error in exc.errors(include_input=False):
-        location = ".".join(str(part) for part in error["loc"])
+    for error in _safe_validation_errors(exc):
+        location = ".".join(error["loc"])
         if location:
             fields.append(location)
     if not fields:
@@ -181,7 +194,7 @@ def load_and_validate_manifest(prototype_root: Path, lookup: ManifestLookup) -> 
     except ValidationError as exc:
         raise _configuration_error(
             _validation_message(exc),
-            {"path": str(path), "errors": exc.errors(include_input=False)},
+            {"path": str(path), "errors": _safe_validation_errors(exc)},
         ) from exc
 
     if manifest.name != prototype_root.name:
