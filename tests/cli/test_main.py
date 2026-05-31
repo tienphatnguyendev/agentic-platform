@@ -23,6 +23,19 @@ def test_parser_accepts_dev_subcommands() -> None:
         assert parsed.dev_command == command
 
 
+def test_parser_accepts_prototype_subcommands() -> None:
+    parser = build_parser()
+
+    register = parser.parse_args(["prototype", "register", "support_agent"])
+    listing = parser.parse_args(["prototype", "list"])
+
+    assert register.command == "prototype"
+    assert register.prototype_command == "register"
+    assert register.name == "support_agent"
+    assert listing.command == "prototype"
+    assert listing.prototype_command == "list"
+
+
 def test_main_rejects_unknown_command(capsys: pytest.CaptureFixture[str]) -> None:
     exit_code = main(["dev", "wat"])
     captured = capsys.readouterr()
