@@ -132,6 +132,7 @@ class RunService:
                     "status": "succeeded",
                 }
             )
+            self.store.update_model_call_status(model_call_id, "succeeded")
             self.store.update_run_status(run_id, "succeeded")
             self.store.insert_audit_event(
                 {
@@ -160,10 +161,14 @@ class RunService:
                 "status": "succeeded",
             }
         except PlatformError as exc:
+            self.store.update_model_call_status(model_call_id, "failed", exc.error_code)
             self.store.update_run_status(run_id, "failed", error_code=exc.error_code)
+            exc.audit_event_id = self._insert_message_failed_audit(run, run_id, model_call_id, exc.error_code)
             raise
         except Exception as exc:
+            self.store.update_model_call_status(model_call_id, "failed", "RUNTIME_ERROR")
             self.store.update_run_status(run_id, "failed", error_code="RUNTIME_ERROR")
+            audit_event_id = self._insert_message_failed_audit(run, run_id, model_call_id, "RUNTIME_ERROR")
             raise PlatformError(
                 error_code="RUNTIME_ERROR",
                 message="Prototype runtime execution failed",
@@ -172,6 +177,7 @@ class RunService:
                 prototype_namespace=run["prototype_namespace"],
                 prototype_run_id=run_id,
                 trace_id=run["trace_id"],
+                audit_event_id=audit_event_id,
             ) from exc
 
     def read_run(self, run_id: str) -> dict[str, object]:
@@ -186,12 +192,36 @@ class RunService:
             "session_id": run["session_id"],
             "model_alias": run["model_alias"],
             "status": run["status"],
+            "error_code": run["error_code"],
             "messages": self.store.messages_for_run(run_id),
             "model_calls": self.store.model_calls_for_run(run_id),
             "audit_event_ids": [
                 event["audit_event_id"] for event in self.store.audit_events_for_run(run_id)
             ],
         }
+
+    def _insert_message_failed_audit(
+        self,
+        run: dict[str, Any],
+        run_id: str,
+        model_call_id: str,
+        error_code: str,
+    ) -> str:
+        return self.store.insert_audit_event(
+            {
+                "event_type": "prototype_run.message_failed",
+                "prototype_name": run["prototype_name"],
+                "prototype_namespace": run["prototype_namespace"],
+                "prototype_version_id": run["prototype_version_id"],
+                "prototype_run_id": run_id,
+                "actor_id": run["actor_id"],
+                "trace_id": run["trace_id"],
+                "environment": run["environment"],
+                "status": "failed",
+                "error_code": error_code,
+                "metadata_snapshot": {"schema_version": "1", "model_call_id": model_call_id},
+            }
+        )
 
     def _active_prototype(self, name: str) -> dict[str, Any]:
         prototype = self.store.active_prototype(name)

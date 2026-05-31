@@ -137,6 +137,17 @@ class SupabasePlatformStore(MetadataLookup):
         self.client.table("model_calls").insert(row).execute()
         return model_call_id
 
+    def update_model_call_status(
+        self,
+        model_call_id: str,
+        status: str,
+        error_code: str | None = None,
+    ) -> None:
+        payload: dict[str, Any] = {"status": status, "error_code": error_code}
+        if status in {"succeeded", "failed", "denied"}:
+            payload["completed_at"] = datetime.now(UTC).isoformat()
+        self.client.table("model_calls").update(payload).eq("model_call_id", model_call_id).execute()
+
     def messages_for_run(self, run_id: str) -> list[dict[str, Any]]:
         response = (
             self.client.table("chat_messages")
@@ -163,7 +174,7 @@ class SupabasePlatformStore(MetadataLookup):
     def audit_events_for_run(self, run_id: str) -> list[dict[str, Any]]:
         response = (
             self.client.table("audit_events")
-            .select("audit_event_id,event_type,status,error_code,created_at")
+            .select("audit_event_id,event_type,status,error_code,metadata_snapshot,created_at")
             .eq("prototype_run_id", run_id)
             .order("created_at")
             .execute()

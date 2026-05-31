@@ -371,3 +371,54 @@ def test_create_run_writes_supabase_records() -> None:
     assert read["messages"] == []
     assert read["model_calls"] == []
     assert read["audit_event_ids"]
+
+
+def test_unknown_actor_fails_closed() -> None:
+    from apps.api.services.registration import RegistrationService
+    from apps.api.services.runs import RunService
+    from apps.api.storage.supabase_store import SupabasePlatformStore
+
+    store = SupabasePlatformStore(_supabase())
+    RegistrationService(store=store, prototypes_root=Path("prototypes")).register("support_agent")
+    service = RunService(store=store, prototypes_root=Path("prototypes"))
+
+    with pytest.raises(Exception) as exc:
+        service.create_run("support_agent", "missing_actor", None, None)
+
+    assert "Actor is unknown" in str(exc.value)
+
+
+def test_execute_message_records_failure_when_virtual_key_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from apps.api.services.registration import RegistrationService
+    from apps.api.services.runs import RunService
+    from apps.api.storage.supabase_store import SupabasePlatformStore
+
+    monkeypatch.delenv("PLATFORM_LITELLM_VIRTUAL_KEY_SUPPORT_AGENT", raising=False)
+    monkeypatch.setenv("LITELLM_PROXY_URL", "http://localhost:4000")
+
+    store = SupabasePlatformStore(_supabase())
+    RegistrationService(store=store, prototypes_root=Path("prototypes")).register("support_agent")
+    service = RunService(store=store, prototypes_root=Path("prototypes"))
+    run = service.create_run("support_agent", "local_builder", None, None)
+
+    with pytest.raises(Exception) as exc:
+        import asyncio
+
+        asyncio.run(service.execute_message(run["prototype_run_id"], "hello"))
+
+    read_model = service.read_run(run["prototype_run_id"])
+    failure_audit = store.audit_events_for_run(run["prototype_run_id"])[-1]
+    assert "PLATFORM_LITELLM_VIRTUAL_KEY_SUPPORT_AGENT" in str(exc.value)
+    assert exc.value.audit_event_id in read_model["audit_event_ids"]
+    assert read_model["status"] == "failed"
+    assert read_model["error_code"] == "CONFIGURATION_ERROR"
+    assert read_model["messages"][0]["role"] == "user"
+    assert read_model["model_calls"][0]["status"] == "failed"
+    assert read_model["model_calls"][0]["error_code"] == "CONFIGURATION_ERROR"
+    assert failure_audit["audit_event_id"] == exc.value.audit_event_id
+    assert failure_audit["event_type"] == "prototype_run.message_failed"
+    assert failure_audit["status"] == "failed"
+    assert failure_audit["error_code"] == "CONFIGURATION_ERROR"
+    assert failure_audit["metadata_snapshot"]["model_call_id"] == read_model["model_calls"][0]["model_call_id"]

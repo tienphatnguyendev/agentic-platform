@@ -109,3 +109,14 @@ def test_platform_deps_redaction_policy_snapshot_is_not_mutable() -> None:
     assert deps.redaction_policy_snapshot["mode"] == "strict"
     with pytest.raises(TypeError):
         deps.redaction_policy_snapshot["mode"] = "raw"
+
+
+def test_platform_model_requires_run_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PLATFORM_REGISTRATION_DRY_RUN", raising=False)
+    monkeypatch.setenv("LITELLM_PROXY_URL", "http://localhost:4000")
+
+    with pytest.raises(PlatformError) as exc:
+        platform_model("support.fast")
+
+    assert exc.value.error_code == "CONFIGURATION_ERROR"
+    assert "PlatformDeps" in exc.value.message
