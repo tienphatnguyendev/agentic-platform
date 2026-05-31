@@ -267,6 +267,9 @@ def test_seed_records_required_by_registration_exist() -> None:
 
 
 def test_register_support_agent_writes_version_route_and_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from apps.api.main import app
     from apps.api.services.registration import RegistrationService
     from apps.api.storage.supabase_store import SupabasePlatformStore
 
@@ -275,12 +278,15 @@ def test_register_support_agent_writes_version_route_and_audit(monkeypatch: pyte
 
     result = service.register("support_agent")
     repeated = service.register("support_agent")
+    api_response = TestClient(app).post("/prototypes/support_agent/register")
 
     assert result["name"] == "support_agent"
     assert result["model_alias"] == "support.fast"
     assert result["litellm_virtual_key_ref"] == "env:PLATFORM_LITELLM_VIRTUAL_KEY_SUPPORT_AGENT"
     assert repeated["prototype_version_id"] == result["prototype_version_id"]
     assert repeated["idempotent"] is True
+    assert api_response.status_code == 200
+    assert api_response.json()["prototype_version_id"] == result["prototype_version_id"]
 
     versions = _execute_or_skip(
         lambda: (
@@ -301,6 +307,34 @@ def test_register_support_agent_writes_version_route_and_audit(monkeypatch: pyte
         ),
         "audit_events",
     )
+    routes = _execute_or_skip(
+        lambda: (
+            store.client.table("prototype_model_routes")
+            .select("prototype_version_id,model_alias,litellm_virtual_key_ref,enabled")
+            .eq("prototype_version_id", result["prototype_version_id"])
+            .eq("enabled", True)
+            .execute()
+        ),
+        "prototype_model_routes",
+    )
+    tools = _execute_or_skip(
+        lambda: (
+            store.client.table("prototype_tools")
+            .select("prototype_version_id,tool_name,tool_mode")
+            .eq("prototype_version_id", result["prototype_version_id"])
+            .execute()
+        ),
+        "prototype_tools",
+    )
 
     assert versions.data[0]["status"] == "active"
     assert audits.data
+    assert routes.data == [
+        {
+            "prototype_version_id": result["prototype_version_id"],
+            "model_alias": "support.fast",
+            "litellm_virtual_key_ref": "env:PLATFORM_LITELLM_VIRTUAL_KEY_SUPPORT_AGENT",
+            "enabled": True,
+        }
+    ]
+    assert {row["tool_name"] for row in tools.data} == {"support-kb.search", "jira.create_ticket"}

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 import apps.api.main as api_main
+from apps.api.services.registration import RegistrationService
 
 
 class FakeRegistrationService:
@@ -38,7 +41,37 @@ class FakeRegistrationService:
         }
 
 
-def test_list_prototypes_route(monkeypatch) -> None:
+class FakeStore:
+    def list_prototypes(self) -> list[dict[str, object]]:
+        return [
+            {
+                "name": "support_agent",
+                "namespace": "support.local.support_agent",
+                "display_name": "Support Agent",
+                "owner_actor_id": "local_builder",
+                "environment": "dev",
+                "risk_level": "low",
+                "enabled": True,
+                "active_version_id": "version_123",
+                "model_alias": "support.fast",
+            }
+        ]
+
+    def version_by_id(self, version_id: str) -> dict[str, object] | None:
+        assert version_id == "version_123"
+        return {"fingerprint": "abc123", "status": "active"}
+
+
+def test_registration_service_lists_active_fingerprint() -> None:
+    service = RegistrationService(store=FakeStore(), prototypes_root=Path("unused"))  # type: ignore[arg-type]
+
+    result = service.list_prototypes()
+
+    assert result[0]["fingerprint"] == "abc123"
+    assert result[0]["latest_registration_status"] == "active"
+
+
+def test_list_prototypes_route() -> None:
     app = api_main.app
     app.dependency_overrides[api_main.registration_service] = lambda: FakeRegistrationService()
     try:
@@ -51,7 +84,7 @@ def test_list_prototypes_route(monkeypatch) -> None:
     assert "secret" not in repr(response.json()).lower()
 
 
-def test_register_prototype_route(monkeypatch) -> None:
+def test_register_prototype_route() -> None:
     app = api_main.app
     app.dependency_overrides[api_main.registration_service] = lambda: FakeRegistrationService()
     try:

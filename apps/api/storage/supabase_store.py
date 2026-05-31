@@ -54,8 +54,26 @@ class SupabasePlatformStore(MetadataLookup):
         return bool(response.data)
 
     def list_prototypes(self) -> list[dict[str, Any]]:
-        response = self.client.table("prototypes").select("*").order("name").execute()
+        response = (
+            self.client.table("prototypes")
+            .select(
+                "name,namespace,display_name,owner_actor_id,model_alias,risk_level,"
+                "enabled,environment,active_version_id"
+            )
+            .order("name")
+            .execute()
+        )
         return response.data or []
+
+    def version_by_id(self, version_id: str) -> dict[str, Any] | None:
+        response = (
+            self.client.table("prototype_versions")
+            .select("*")
+            .eq("prototype_version_id", version_id)
+            .limit(1)
+            .execute()
+        )
+        return response.data[0] if response.data else None
 
     def version_by_fingerprint(self, prototype_name: str, fingerprint: str) -> dict[str, Any] | None:
         response = (
@@ -108,33 +126,17 @@ class SupabasePlatformStore(MetadataLookup):
                 }
             ).execute()
 
-            self.client.table("prototype_model_routes").insert(
-                {
-                    "route_id": route_id,
-                    "prototype_name": manifest.name,
-                    "prototype_version_id": version_id,
-                    "model_alias": manifest.model_alias,
-                    "litellm_virtual_key_ref": key_ref,
-                    "enabled": True,
-                }
-            ).execute()
-
-            for tool in manifest.tools:
-                self.client.table("prototype_tools").insert(
-                    {
-                        "prototype_tool_id": f"tool_{uuid4().hex}",
-                        "prototype_name": manifest.name,
-                        "prototype_version_id": version_id,
-                        "tool_name": tool.name,
-                        "tool_kind": tool.kind,
-                        "tool_mode": tool.mode,
-                        "connector_name": tool.connector_name,
-                        "connector_action": tool.connector_action,
-                    }
-                ).execute()
         else:
             self.client.table("prototypes").upsert(initial_payload, on_conflict="name").execute()
 
+        self._ensure_route(
+            route_id=route_id,
+            prototype_name=manifest.name,
+            prototype_version_id=version_id,
+            model_alias=manifest.model_alias,
+            litellm_virtual_key_ref=key_ref,
+        )
+        self._ensure_tools(manifest=manifest, prototype_version_id=version_id)
         self.client.table("prototypes").update({"active_version_id": version_id}).eq("name", manifest.name).execute()
 
         route = self.route_for_version(version_id)
@@ -143,6 +145,63 @@ class SupabasePlatformStore(MetadataLookup):
             "route_id": route["route_id"],
             "litellm_virtual_key_ref": route["litellm_virtual_key_ref"],
         }
+
+    def _enabled_route_for_version(self, version_id: str, model_alias: str) -> dict[str, Any] | None:
+        response = (
+            self.client.table("prototype_model_routes")
+            .select("*")
+            .eq("prototype_version_id", version_id)
+            .eq("model_alias", model_alias)
+            .eq("enabled", True)
+            .limit(1)
+            .execute()
+        )
+        return response.data[0] if response.data else None
+
+    def _ensure_route(
+        self,
+        route_id: str,
+        prototype_name: str,
+        prototype_version_id: str,
+        model_alias: str,
+        litellm_virtual_key_ref: str,
+    ) -> None:
+        if self._enabled_route_for_version(prototype_version_id, model_alias):
+            return
+        self.client.table("prototype_model_routes").insert(
+            {
+                "route_id": route_id,
+                "prototype_name": prototype_name,
+                "prototype_version_id": prototype_version_id,
+                "model_alias": model_alias,
+                "litellm_virtual_key_ref": litellm_virtual_key_ref,
+                "enabled": True,
+            }
+        ).execute()
+
+    def _ensure_tools(self, manifest: PrototypeManifest, prototype_version_id: str) -> None:
+        response = (
+            self.client.table("prototype_tools")
+            .select("tool_name")
+            .eq("prototype_version_id", prototype_version_id)
+            .execute()
+        )
+        existing_tools = {row["tool_name"] for row in response.data or []}
+        for tool in manifest.tools:
+            if tool.name in existing_tools:
+                continue
+            self.client.table("prototype_tools").insert(
+                {
+                    "prototype_tool_id": f"tool_{uuid4().hex}",
+                    "prototype_name": manifest.name,
+                    "prototype_version_id": prototype_version_id,
+                    "tool_name": tool.name,
+                    "tool_kind": tool.kind,
+                    "tool_mode": tool.mode,
+                    "connector_name": tool.connector_name,
+                    "connector_action": tool.connector_action,
+                }
+            ).execute()
 
     def route_for_version(self, version_id: str) -> dict[str, Any]:
         response = (
