@@ -145,7 +145,7 @@ def test_manifest_rejects_missing_file_with_platform_error(tmp_path: Path) -> No
     assert "prototype.yaml" in exc.value.message
 
 
-@pytest.mark.parametrize("body", ["not-a-mapping\n", "- name: support_agent\n"])
+@pytest.mark.parametrize("body", ["not-a-mapping\n", "- name: support_agent\n", "false\n", "0\n"])
 def test_manifest_rejects_non_mapping_yaml_with_platform_error(tmp_path: Path, body: str) -> None:
     root = _write_manifest(tmp_path, body)
 

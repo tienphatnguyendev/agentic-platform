@@ -144,7 +144,7 @@ def _configuration_error(message: str, details: dict[str, object]) -> PlatformEr
 
 def _read_manifest(path: Path) -> dict[str, Any]:
     try:
-        raw = yaml.safe_load(path.read_text()) or {}
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise _configuration_error("prototype.yaml is required", {"path": str(path)}) from exc
     except UnicodeDecodeError as exc:
@@ -152,6 +152,8 @@ def _read_manifest(path: Path) -> dict[str, Any]:
     except yaml.YAMLError as exc:
         raise _configuration_error("prototype.yaml contains invalid YAML", {"path": str(path)}) from exc
 
+    if raw is None:
+        raw = {}
     if not isinstance(raw, dict):
         raise _configuration_error("prototype.yaml must contain a mapping", {"path": str(path)})
     return raw
