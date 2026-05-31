@@ -3,10 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import re
+from typing import Any
 from typing import Protocol
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from platform_sdk.errors import PlatformError
 
@@ -70,6 +71,8 @@ class ToolManifest(BaseModel):
         if "." not in self.name:
             raise ValueError("tool name must use connector.action syntax")
         connector, action = self.name.split(".", 1)
+        if not connector or not action:
+            raise ValueError("tool name must include non-empty connector and action")
         object.__setattr__(self, "connector_name", connector)
         object.__setattr__(self, "connector_action", action)
         return self
@@ -139,9 +142,33 @@ def _configuration_error(message: str, details: dict[str, object]) -> PlatformEr
     )
 
 
+def _read_manifest(path: Path) -> dict[str, Any]:
+    try:
+        raw = yaml.safe_load(path.read_text()) or {}
+    except FileNotFoundError as exc:
+        raise _configuration_error("prototype.yaml is required", {"path": str(path)}) from exc
+    except yaml.YAMLError as exc:
+        raise _configuration_error("prototype.yaml contains invalid YAML", {"path": str(path)}) from exc
+
+    if not isinstance(raw, dict):
+        raise _configuration_error("prototype.yaml must contain a mapping", {"path": str(path)})
+    return raw
+
+
+def _validation_message(exc: ValidationError) -> str:
+    fields = []
+    for error in exc.errors(include_input=False):
+        location = ".".join(str(part) for part in error["loc"])
+        if location:
+            fields.append(location)
+    if not fields:
+        return "manifest validation failed"
+    return f"manifest validation failed: {', '.join(sorted(set(fields)))}"
+
+
 def load_and_validate_manifest(prototype_root: Path, lookup: ManifestLookup) -> PrototypeManifest:
     path = prototype_root / "prototype.yaml"
-    raw = yaml.safe_load(path.read_text()) or {}
+    raw = _read_manifest(path)
     unknown_fields = sorted(set(raw) - ALLOWED_TOP_LEVEL)
     if unknown_fields:
         raise _configuration_error(
@@ -151,8 +178,11 @@ def load_and_validate_manifest(prototype_root: Path, lookup: ManifestLookup) -> 
 
     try:
         manifest = PrototypeManifest.model_validate(raw)
-    except Exception as exc:
-        raise _configuration_error(str(exc), {"path": str(path)}) from exc
+    except ValidationError as exc:
+        raise _configuration_error(
+            _validation_message(exc),
+            {"path": str(path), "errors": exc.errors(include_input=False)},
+        ) from exc
 
     if manifest.name != prototype_root.name:
         raise _configuration_error("manifest name must match prototype directory", {"name": manifest.name})
@@ -179,10 +209,10 @@ def load_and_validate_manifest(prototype_root: Path, lookup: ManifestLookup) -> 
         raise _configuration_error("model_alias is unknown or disabled", {"model_alias": manifest.model_alias})
 
     for tool in manifest.tools:
-        if tool.mode not in {"read", "proposed_write", "local_custom_event"}:
-            raise _configuration_error("tool mode is not allowed", {"tool": tool.name, "mode": tool.mode})
         if tool.mode == "write":
             raise _configuration_error("raw write mode is not allowed", {"tool": tool.name})
+        if tool.mode not in {"read", "proposed_write", "local_custom_event"}:
+            raise _configuration_error("tool mode is not allowed", {"tool": tool.name, "mode": tool.mode})
         if not lookup.connector_enabled(tool.connector_name):
             raise _configuration_error("connector is unknown or disabled", {"connector": tool.connector_name})
 

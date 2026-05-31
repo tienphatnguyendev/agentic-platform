@@ -109,3 +109,49 @@ def test_manifest_rejects_unknown_top_level_fields(tmp_path: Path) -> None:
 
     assert exc.value.error_code == "CONFIGURATION_ERROR"
     assert "extra_field" in exc.value.message
+
+
+def test_manifest_rejects_malformed_yaml_with_platform_error(tmp_path: Path) -> None:
+    root = _write_manifest(tmp_path, "name: [unterminated\n")
+
+    with pytest.raises(PlatformError) as exc:
+        load_and_validate_manifest(root, ManifestLookup(FakeLookup()))
+
+    assert exc.value.error_code == "CONFIGURATION_ERROR"
+    assert "YAML" in exc.value.message
+
+
+@pytest.mark.parametrize("body", ["not-a-mapping\n", "- name: support_agent\n"])
+def test_manifest_rejects_non_mapping_yaml_with_platform_error(tmp_path: Path, body: str) -> None:
+    root = _write_manifest(tmp_path, body)
+
+    with pytest.raises(PlatformError) as exc:
+        load_and_validate_manifest(root, ManifestLookup(FakeLookup()))
+
+    assert exc.value.error_code == "CONFIGURATION_ERROR"
+    assert "mapping" in exc.value.message
+
+
+def test_manifest_validation_error_does_not_expose_raw_secret_input(tmp_path: Path) -> None:
+    root = _write_manifest(
+        tmp_path,
+        VALID_MANIFEST.replace("minimum_cases: 5", "minimum_cases: sk-secret-case"),
+    )
+
+    with pytest.raises(PlatformError) as exc:
+        load_and_validate_manifest(root, ManifestLookup(FakeLookup()))
+
+    assert exc.value.error_code == "CONFIGURATION_ERROR"
+    assert "minimum_cases" in exc.value.message
+    assert "sk-secret-case" not in exc.value.message
+    assert "sk-secret-case" not in repr(exc.value.to_dict())
+
+
+def test_manifest_rejects_empty_tool_action(tmp_path: Path) -> None:
+    root = _write_manifest(tmp_path, VALID_MANIFEST.replace("support-kb.search", "support-kb."))
+
+    with pytest.raises(PlatformError) as exc:
+        load_and_validate_manifest(root, ManifestLookup(FakeLookup()))
+
+    assert exc.value.error_code == "CONFIGURATION_ERROR"
+    assert "tool" in exc.value.message

@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from apps.api.fingerprints import fingerprint_prototype
+from platform_sdk.errors import PlatformError
 
 
 def _prototype(tmp_path: Path) -> Path:
@@ -32,3 +33,16 @@ def test_fingerprint_changes_when_source_changes(tmp_path: Path) -> None:
     second = fingerprint_prototype(root)
 
     assert first.fingerprint != second.fingerprint
+
+
+def test_fingerprint_requires_expected_source_files(tmp_path: Path) -> None:
+    root = _prototype(tmp_path)
+    (root / "evals" / "cases.yaml").unlink()
+
+    try:
+        fingerprint_prototype(root)
+    except PlatformError as exc:
+        assert exc.error_code == "CONFIGURATION_ERROR"
+        assert "evals/cases.yaml" in exc.message
+    else:
+        raise AssertionError("expected PlatformError")

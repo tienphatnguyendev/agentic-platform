@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 
+from platform_sdk.errors import PlatformError
+
 
 @dataclass(frozen=True)
 class PrototypeFingerprint:
@@ -13,7 +15,16 @@ class PrototypeFingerprint:
 
 def _digest_file(path: Path) -> str:
     digest = hashlib.sha256()
-    digest.update(path.read_bytes())
+    try:
+        digest.update(path.read_bytes())
+    except FileNotFoundError as exc:
+        raise PlatformError(
+            error_code="CONFIGURATION_ERROR",
+            message=f"prototype source file is required: {path.as_posix()}",
+            component="fingerprints",
+            retryable=False,
+            details={"path": path.as_posix()},
+        ) from exc
     return digest.hexdigest()
 
 
