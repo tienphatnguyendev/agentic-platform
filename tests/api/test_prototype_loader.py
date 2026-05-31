@@ -92,6 +92,7 @@ def test_dry_run_import_wraps_import_time_failure(tmp_path: Path) -> None:
     [
         "async def run_chat():\n    return 'missing args'\n",
         "async def run_chat(message):\n    return message\n",
+        "async def run_chat(message, *, deps):\n    return message\n",
     ],
 )
 def test_dry_run_import_rejects_entrypoint_with_wrong_signature(tmp_path: Path, source: str) -> None:

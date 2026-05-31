@@ -44,8 +44,12 @@ def _entrypoint(module: ModuleType, prototype_root: Path):
     run_chat = getattr(module, "run_chat", None)
     if run_chat is None or not inspect.iscoroutinefunction(run_chat):
         raise _configuration_error("prototype.py must define async run_chat(message, deps)", prototype_root)
-    parameters = list(inspect.signature(run_chat).parameters)
-    if parameters != ["message", "deps"]:
+    parameters = list(inspect.signature(run_chat).parameters.values())
+    expected_names = ["message", "deps"]
+    allowed_kinds = {inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.POSITIONAL_ONLY}
+    if [parameter.name for parameter in parameters] != expected_names or any(
+        parameter.kind not in allowed_kinds for parameter in parameters
+    ):
         raise _configuration_error("prototype.py must define async run_chat(message, deps)", prototype_root)
     return run_chat
 
