@@ -1,0 +1,265 @@
+from __future__ import annotations
+
+from inspect import isawaitable
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from apps.api.prototype_loader import load_runtime_entrypoint
+from apps.api.storage.supabase_store import SupabasePlatformStore
+from platform_sdk import PlatformDeps, platform_context
+from platform_sdk.errors import PlatformError
+
+
+class RunService:
+    def __init__(self, store: SupabasePlatformStore, prototypes_root: Path) -> None:
+        self.store = store
+        self.prototypes_root = prototypes_root
+
+    def create_run(
+        self,
+        prototype_name: str,
+        actor_id: str,
+        session_id: str | None,
+        prototype_version_id: str | None,
+    ) -> dict[str, object]:
+        prototype = self._active_prototype(prototype_name)
+        self._ensure_actor_exists(actor_id)
+        self._ensure_chat_permission(prototype_name, actor_id)
+        version = self._active_version(prototype, prototype_version_id)
+        route = self.store.route_for_version(version["prototype_version_id"])
+        session_id = self.store.ensure_session(
+            actor_id=actor_id,
+            environment=prototype.get("environment", "dev"),
+            session_id=session_id,
+        )
+        run = self.store.insert_run(
+            {
+                "prototype_run_id": f"run_{uuid4().hex}",
+                "trace_id": f"trace_{uuid4().hex}",
+                "prototype_name": prototype["name"],
+                "prototype_namespace": prototype["namespace"],
+                "prototype_version_id": version["prototype_version_id"],
+                "actor_id": actor_id,
+                "session_id": session_id,
+                "environment": prototype.get("environment", "dev"),
+                "model_alias": route["model_alias"],
+                "route_id": route["route_id"],
+                "status": "created",
+            }
+        )
+        self.store.insert_audit_event(
+            {
+                "event_type": "prototype_run.created",
+                "prototype_name": run["prototype_name"],
+                "prototype_namespace": run["prototype_namespace"],
+                "prototype_version_id": run["prototype_version_id"],
+                "prototype_run_id": run["prototype_run_id"],
+                "actor_id": run["actor_id"],
+                "trace_id": run["trace_id"],
+                "environment": run["environment"],
+                "status": "succeeded",
+                "metadata_snapshot": {"schema_version": "1", "route_id": run["route_id"]},
+            }
+        )
+        return {
+            "prototype_run_id": run["prototype_run_id"],
+            "trace_id": run["trace_id"],
+            "prototype_name": run["prototype_name"],
+            "prototype_namespace": run["prototype_namespace"],
+            "prototype_version_id": run["prototype_version_id"],
+            "actor_id": run["actor_id"],
+            "session_id": run["session_id"],
+            "model_alias": run["model_alias"],
+            "status": run["status"],
+        }
+
+    async def execute_message(self, run_id: str, message: str) -> dict[str, object]:
+        run = self._run(run_id)
+        route = self.store.route_for_version(run["prototype_version_id"])
+        self.store.update_run_status(run_id, "running")
+        user_message_id = self.store.insert_message(
+            {
+                "role": "user",
+                "prototype_run_id": run_id,
+                "content_redacted": message,
+                "metadata_snapshot": {},
+                "status": "succeeded",
+            }
+        )
+        model_call_id = self.store.insert_model_call(
+            {
+                "prototype_run_id": run_id,
+                "prototype_version_id": run["prototype_version_id"],
+                "actor_id": run["actor_id"],
+                "trace_id": run["trace_id"],
+                "model_alias": run["model_alias"],
+                "route_id": run["route_id"],
+                "litellm_virtual_key_ref": route["litellm_virtual_key_ref"],
+                "status": "attempted",
+                "request_metadata": {"schema_version": "1", "message_id": user_message_id},
+                "response_metadata": {},
+            }
+        )
+        deps = PlatformDeps(
+            prototype_run_id=run["prototype_run_id"],
+            trace_id=run["trace_id"],
+            prototype_namespace=run["prototype_namespace"],
+            prototype_version_id=run["prototype_version_id"],
+            environment=run["environment"],
+            actor_id=run["actor_id"],
+            session_id=run["session_id"],
+            model_alias=run["model_alias"],
+            permission_snapshot_id=f"permission:{run['prototype_name']}:{run['actor_id']}:chat",
+            litellm_virtual_key_ref=route["litellm_virtual_key_ref"],
+            mlflow_run_id=run.get("mlflow_run_id"),
+            mlflow_trace_id=run.get("mlflow_trace_id"),
+        )
+
+        try:
+            entrypoint = load_runtime_entrypoint(self.prototypes_root / run["prototype_name"])
+            with platform_context(deps):
+                result = entrypoint(message, deps)
+                if isawaitable(result):
+                    result = await result
+            assistant_message = str(result)
+            assistant_message_id = self.store.insert_message(
+                {
+                    "role": "assistant",
+                    "prototype_run_id": run_id,
+                    "content_redacted": assistant_message,
+                    "metadata_snapshot": {"model_call_id": model_call_id},
+                    "status": "succeeded",
+                }
+            )
+            self.store.update_run_status(run_id, "succeeded")
+            self.store.insert_audit_event(
+                {
+                    "event_type": "prototype_run.message_executed",
+                    "prototype_name": run["prototype_name"],
+                    "prototype_namespace": run["prototype_namespace"],
+                    "prototype_version_id": run["prototype_version_id"],
+                    "prototype_run_id": run_id,
+                    "actor_id": run["actor_id"],
+                    "trace_id": run["trace_id"],
+                    "environment": run["environment"],
+                    "status": "succeeded",
+                    "metadata_snapshot": {
+                        "schema_version": "1",
+                        "user_message_id": user_message_id,
+                        "assistant_message_id": assistant_message_id,
+                        "model_call_id": model_call_id,
+                    },
+                }
+            )
+            return {
+                "prototype_run_id": run_id,
+                "message_id": assistant_message_id,
+                "assistant_message": assistant_message,
+                "model_call_id": model_call_id,
+                "status": "succeeded",
+            }
+        except PlatformError as exc:
+            self.store.update_run_status(run_id, "failed", error_code=exc.error_code)
+            raise
+        except Exception as exc:
+            self.store.update_run_status(run_id, "failed", error_code="RUNTIME_ERROR")
+            raise PlatformError(
+                error_code="RUNTIME_ERROR",
+                message="Prototype runtime execution failed",
+                component="runs",
+                retryable=True,
+                prototype_namespace=run["prototype_namespace"],
+                prototype_run_id=run_id,
+                trace_id=run["trace_id"],
+            ) from exc
+
+    def read_run(self, run_id: str) -> dict[str, object]:
+        run = self._run(run_id)
+        return {
+            "prototype_run_id": run["prototype_run_id"],
+            "trace_id": run["trace_id"],
+            "prototype_name": run["prototype_name"],
+            "prototype_namespace": run["prototype_namespace"],
+            "prototype_version_id": run["prototype_version_id"],
+            "actor_id": run["actor_id"],
+            "session_id": run["session_id"],
+            "model_alias": run["model_alias"],
+            "status": run["status"],
+            "messages": self.store.messages_for_run(run_id),
+            "model_calls": self.store.model_calls_for_run(run_id),
+            "audit_event_ids": [
+                event["audit_event_id"] for event in self.store.audit_events_for_run(run_id)
+            ],
+        }
+
+    def _active_prototype(self, name: str) -> dict[str, Any]:
+        prototype = self.store.active_prototype(name)
+        if not prototype or not prototype.get("enabled", True) or not prototype.get("active_version_id"):
+            raise PlatformError(
+                error_code="POLICY_DENIED",
+                message="Prototype is not available for runs",
+                component="runs",
+                retryable=False,
+                details={"prototype_name": name},
+            )
+        return prototype
+
+    def _ensure_chat_permission(self, prototype_name: str, actor_id: str) -> None:
+        if self.store.actor_has_permission(prototype_name, actor_id, "chat"):
+            return
+        raise PlatformError(
+            error_code="POLICY_DENIED",
+            message="Actor is not allowed to chat with this prototype",
+            component="runs",
+            retryable=False,
+            details={"prototype_name": prototype_name, "actor_id": actor_id, "permission": "chat"},
+        )
+
+    def _ensure_actor_exists(self, actor_id: str) -> None:
+        if self.store.owner_exists(actor_id):
+            return
+        raise PlatformError(
+            error_code="AUTH_DENIED",
+            message="Actor is unknown",
+            component="runs",
+            retryable=False,
+            details={"actor_id": actor_id},
+        )
+
+    def _active_version(
+        self,
+        prototype: dict[str, Any],
+        prototype_version_id: str | None,
+    ) -> dict[str, Any]:
+        version_id = prototype_version_id or prototype["active_version_id"]
+        version = self.store.version_by_id(version_id)
+        if not version or version.get("status") != "active":
+            raise PlatformError(
+                error_code="POLICY_DENIED",
+                message="Prototype active version is not available for runs",
+                component="runs",
+                retryable=False,
+                details={"prototype_name": prototype["name"], "prototype_version_id": version_id},
+            )
+        if version.get("prototype_name") != prototype["name"]:
+            raise PlatformError(
+                error_code="POLICY_DENIED",
+                message="Prototype version does not belong to prototype",
+                component="runs",
+                retryable=False,
+                details={"prototype_name": prototype["name"], "prototype_version_id": version_id},
+            )
+        return version
+
+    def _run(self, run_id: str) -> dict[str, Any]:
+        run = self.store.run_by_id(run_id)
+        if run is None:
+            raise PlatformError(
+                error_code="NOT_FOUND",
+                message="Prototype run was not found",
+                component="runs",
+                retryable=False,
+                details={"prototype_run_id": run_id},
+            )
+        return run

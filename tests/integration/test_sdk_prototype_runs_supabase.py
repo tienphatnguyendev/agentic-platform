@@ -338,3 +338,36 @@ def test_register_support_agent_writes_version_route_and_audit(monkeypatch: pyte
         }
     ]
     assert {row["tool_name"] for row in tools.data} == {"support-kb.search", "jira.create_ticket"}
+
+
+def test_create_run_writes_supabase_records() -> None:
+    from apps.api.services.registration import RegistrationService
+    from apps.api.services.runs import RunService
+    from apps.api.storage.supabase_store import SupabasePlatformStore
+
+    store = SupabasePlatformStore(_supabase())
+    registration_service = RegistrationService(store=store, prototypes_root=Path("prototypes"))
+    run_service = RunService(store=store, prototypes_root=Path("prototypes"))
+
+    registration = registration_service.register("support_agent")
+    created = run_service.create_run(
+        prototype_name="support_agent",
+        actor_id="local_builder",
+        session_id=None,
+        prototype_version_id=None,
+    )
+    read = run_service.read_run(created["prototype_run_id"])
+
+    assert created["status"] == "created"
+    assert created["prototype_run_id"].startswith("run_")
+    assert created["trace_id"].startswith("trace_")
+    assert created["session_id"].startswith("session_")
+    assert created["prototype_version_id"] == registration["prototype_version_id"]
+    assert created["model_alias"] == "support.fast"
+    assert read["status"] == "created"
+    assert read["prototype_run_id"] == created["prototype_run_id"]
+    assert read["trace_id"] == created["trace_id"]
+    assert read["model_alias"] == "support.fast"
+    assert read["messages"] == []
+    assert read["model_calls"] == []
+    assert read["audit_event_ids"]

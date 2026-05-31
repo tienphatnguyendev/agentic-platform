@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import os
+from inspect import isawaitable
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
 from starlette.responses import Response
 
+from apps.api.schemas import CreateRunRequest, ExecuteMessageRequest
 from apps.api.services.registration import RegistrationService
+from apps.api.services.runs import RunService
 from apps.api.storage.supabase_store import SupabasePlatformStore
 from platform_sdk.errors import PlatformError
 
@@ -30,10 +33,16 @@ def registration_service(store: SupabasePlatformStore = Depends(platform_store))
     return RegistrationService(store=store, prototypes_root=REPO_ROOT / "prototypes")
 
 
+def run_service(store: SupabasePlatformStore = Depends(platform_store)) -> RunService:
+    return RunService(store=store, prototypes_root=REPO_ROOT / "prototypes")
+
+
 def _raise_platform_error(error: PlatformError) -> None:
     status = 400
-    if error.error_code in {"AUTH_REQUIRED", "AUTH_DENIED"}:
+    if error.error_code in {"AUTH_REQUIRED", "AUTH_DENIED", "POLICY_DENIED"}:
         status = 403
+    if error.error_code == "NOT_FOUND":
+        status = 404
     raise HTTPException(status_code=status, detail=error.to_dict()["error"])
 
 
@@ -90,6 +99,45 @@ def register_prototype(name: str, service: RegistrationService = Depends(registr
     REQUESTS.labels(endpoint="/prototypes/register").inc()
     try:
         return service.register(name)
+    except PlatformError as exc:
+        _raise_platform_error(exc)
+
+
+@app.post("/runs")
+def create_run(request: CreateRunRequest, service: RunService = Depends(run_service)) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/runs").inc()
+    try:
+        return service.create_run(
+            prototype_name=request.prototype_name,
+            actor_id=request.actor_id,
+            session_id=request.session_id,
+            prototype_version_id=request.prototype_version_id,
+        )
+    except PlatformError as exc:
+        _raise_platform_error(exc)
+
+
+@app.post("/runs/{run_id}/messages")
+async def execute_run_message(
+    run_id: str,
+    request: ExecuteMessageRequest,
+    service: RunService = Depends(run_service),
+) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/runs/messages").inc()
+    try:
+        result = service.execute_message(run_id, request.message)
+        if isawaitable(result):
+            return await result
+        return result
+    except PlatformError as exc:
+        _raise_platform_error(exc)
+
+
+@app.get("/runs/{run_id}")
+def read_run(run_id: str, service: RunService = Depends(run_service)) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/runs/read").inc()
+    try:
+        return service.read_run(run_id)
     except PlatformError as exc:
         _raise_platform_error(exc)
 

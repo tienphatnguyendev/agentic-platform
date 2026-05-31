@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -53,6 +54,22 @@ class SupabasePlatformStore(MetadataLookup):
         )
         return bool(response.data)
 
+    def actor_has_permission(self, prototype_name: str, actor_id: str, permission: str) -> bool:
+        response = (
+            self.client.table("prototype_permissions")
+            .select("prototype_name")
+            .eq("prototype_name", prototype_name)
+            .eq("actor_id", actor_id)
+            .eq("permission", permission)
+            .limit(1)
+            .execute()
+        )
+        return bool(response.data)
+
+    def active_prototype(self, name: str) -> dict[str, Any] | None:
+        response = self.client.table("prototypes").select("*").eq("name", name).limit(1).execute()
+        return response.data[0] if response.data else None
+
     def list_prototypes(self) -> list[dict[str, Any]]:
         response = (
             self.client.table("prototypes")
@@ -61,6 +78,94 @@ class SupabasePlatformStore(MetadataLookup):
                 "enabled,environment,active_version_id"
             )
             .order("name")
+            .execute()
+        )
+        return response.data or []
+
+    def ensure_session(self, actor_id: str, environment: str, session_id: str | None = None) -> str:
+        resolved_session_id = session_id or f"session_{uuid4().hex}"
+        existing = (
+            self.client.table("local_sessions")
+            .select("session_id,actor_id")
+            .eq("session_id", resolved_session_id)
+            .limit(1)
+            .execute()
+        )
+        if existing.data:
+            if existing.data[0]["actor_id"] != actor_id:
+                raise PlatformError(
+                    error_code="POLICY_DENIED",
+                    message="Session does not belong to actor",
+                    component="supabase_store",
+                    retryable=False,
+                    details={"session_id": resolved_session_id, "actor_id": actor_id},
+                )
+            return resolved_session_id
+
+        self.client.table("local_sessions").insert(
+            {
+                "session_id": resolved_session_id,
+                "actor_id": actor_id,
+                "environment": environment,
+            }
+        ).execute()
+        return resolved_session_id
+
+    def insert_run(self, run: dict[str, Any]) -> dict[str, Any]:
+        response = self.client.table("prototype_runs").insert(run).execute()
+        return response.data[0] if response.data else run
+
+    def update_run_status(self, run_id: str, status: str, error_code: str | None = None) -> None:
+        payload: dict[str, Any] = {"status": status, "error_code": error_code}
+        if status in {"succeeded", "failed", "cancelled"}:
+            payload["completed_at"] = datetime.now(UTC).isoformat()
+        self.client.table("prototype_runs").update(payload).eq("prototype_run_id", run_id).execute()
+
+    def run_by_id(self, run_id: str) -> dict[str, Any] | None:
+        response = self.client.table("prototype_runs").select("*").eq("prototype_run_id", run_id).limit(1).execute()
+        return response.data[0] if response.data else None
+
+    def insert_message(self, message: dict[str, Any]) -> str:
+        message_id = message.get("message_id") or f"message_{uuid4().hex}"
+        row = {"message_id": message_id, **message}
+        self.client.table("chat_messages").insert(row).execute()
+        return message_id
+
+    def insert_model_call(self, model_call: dict[str, Any]) -> str:
+        model_call_id = model_call.get("model_call_id") or f"model_call_{uuid4().hex}"
+        row = {"model_call_id": model_call_id, **model_call}
+        self.client.table("model_calls").insert(row).execute()
+        return model_call_id
+
+    def messages_for_run(self, run_id: str) -> list[dict[str, Any]]:
+        response = (
+            self.client.table("chat_messages")
+            .select("message_id,role,content_redacted,metadata_snapshot,status,error_code,created_at")
+            .eq("prototype_run_id", run_id)
+            .order("created_at")
+            .execute()
+        )
+        return response.data or []
+
+    def model_calls_for_run(self, run_id: str) -> list[dict[str, Any]]:
+        response = (
+            self.client.table("model_calls")
+            .select(
+                "model_call_id,status,model_alias,route_id,litellm_virtual_key_ref,"
+                "error_code,request_metadata,response_metadata,started_at,completed_at"
+            )
+            .eq("prototype_run_id", run_id)
+            .order("started_at")
+            .execute()
+        )
+        return response.data or []
+
+    def audit_events_for_run(self, run_id: str) -> list[dict[str, Any]]:
+        response = (
+            self.client.table("audit_events")
+            .select("audit_event_id,event_type,status,error_code,created_at")
+            .eq("prototype_run_id", run_id)
+            .order("created_at")
             .execute()
         )
         return response.data or []
