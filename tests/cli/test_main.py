@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 import apps.cli.dev
+import apps.cli.prototype
 from apps.cli.main import build_parser, main
 
 
@@ -62,3 +63,23 @@ def test_main_dispatches_dev_commands(monkeypatch: pytest.MonkeyPatch) -> None:
         assert main(["dev", dev_command]) == 0
 
     assert calls == ["doctor", "up", "down", "status"]
+
+
+def test_main_dispatches_prototype_commands(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str | None]] = []
+
+    def list_command() -> int:
+        calls.append(("list", None))
+        return 0
+
+    def register_command(name: str) -> int:
+        calls.append(("register", name))
+        return 0
+
+    monkeypatch.setattr(apps.cli.prototype, "prototype_list", list_command)
+    monkeypatch.setattr(apps.cli.prototype, "prototype_register", register_command)
+
+    assert main(["prototype", "list"]) == 0
+    assert main(["prototype", "register", "support_agent"]) == 0
+
+    assert calls == [("list", None), ("register", "support_agent")]
