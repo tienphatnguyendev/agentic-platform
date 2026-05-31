@@ -1,19 +1,40 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
 from starlette.responses import Response
+
+from apps.api.services.registration import RegistrationService
+from apps.api.storage.supabase_store import SupabasePlatformStore
+from platform_sdk.errors import PlatformError
 
 
 REQUESTS = Counter("platform_api_requests_total", "Platform API requests", ["endpoint"])
 
 app = FastAPI(title="Agentic Platform API", version="0.1.0")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _configured(value: str | None) -> str:
     return "configured" if value else "missing"
+
+
+def platform_store() -> SupabasePlatformStore:
+    return SupabasePlatformStore.from_env()
+
+
+def registration_service(store: SupabasePlatformStore = Depends(platform_store)) -> RegistrationService:
+    return RegistrationService(store=store, prototypes_root=REPO_ROOT / "prototypes")
+
+
+def _raise_platform_error(error: PlatformError) -> None:
+    status = 400
+    if error.error_code in {"AUTH_REQUIRED", "AUTH_DENIED"}:
+        status = 403
+    raise HTTPException(status_code=status, detail=error.to_dict()["error"])
 
 
 @app.get("/health")
@@ -53,6 +74,24 @@ def public_config() -> dict[str, object]:
             "connectors": ["prototype-store", "support-kb", "jira", "slack"],
         },
     }
+
+
+@app.get("/prototypes")
+def list_prototypes(service: RegistrationService = Depends(registration_service)) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/prototypes").inc()
+    try:
+        return {"prototypes": service.list_prototypes()}
+    except PlatformError as exc:
+        _raise_platform_error(exc)
+
+
+@app.post("/prototypes/{name}/register")
+def register_prototype(name: str, service: RegistrationService = Depends(registration_service)) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/prototypes/register").inc()
+    try:
+        return service.register(name)
+    except PlatformError as exc:
+        _raise_platform_error(exc)
 
 
 @app.get("/metrics")

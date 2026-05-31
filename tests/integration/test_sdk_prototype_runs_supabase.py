@@ -264,3 +264,43 @@ def test_seed_records_required_by_registration_exist() -> None:
     assert permissions.data == [
         {"prototype_name": "support_agent", "actor_id": "local_builder", "permission": "chat"}
     ]
+
+
+def test_register_support_agent_writes_version_route_and_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from apps.api.services.registration import RegistrationService
+    from apps.api.storage.supabase_store import SupabasePlatformStore
+
+    store = SupabasePlatformStore(_supabase())
+    service = RegistrationService(store=store, prototypes_root=Path("prototypes"))
+
+    result = service.register("support_agent")
+    repeated = service.register("support_agent")
+
+    assert result["name"] == "support_agent"
+    assert result["model_alias"] == "support.fast"
+    assert result["litellm_virtual_key_ref"] == "env:PLATFORM_LITELLM_VIRTUAL_KEY_SUPPORT_AGENT"
+    assert repeated["prototype_version_id"] == result["prototype_version_id"]
+    assert repeated["idempotent"] is True
+
+    versions = _execute_or_skip(
+        lambda: (
+            store.client.table("prototype_versions")
+            .select("prototype_version_id,fingerprint,status")
+            .eq("prototype_version_id", result["prototype_version_id"])
+            .execute()
+        ),
+        "prototype_versions",
+    )
+    audits = _execute_or_skip(
+        lambda: (
+            store.client.table("audit_events")
+            .select("event_type,prototype_version_id,status")
+            .eq("prototype_version_id", result["prototype_version_id"])
+            .eq("event_type", "prototype.registration")
+            .execute()
+        ),
+        "audit_events",
+    )
+
+    assert versions.data[0]["status"] == "active"
+    assert audits.data
