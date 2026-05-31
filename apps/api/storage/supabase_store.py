@@ -108,11 +108,8 @@ class SupabasePlatformStore(MetadataLookup):
             "data_classification": manifest.data_classification,
             "auth_required": manifest.auth_required,
         }
-        active_version_payload = {**prototype_payload, "active_version_id": version_id}
-        initial_payload = active_version_payload if idempotent_version else prototype_payload
-
         if not idempotent_version:
-            self.client.table("prototypes").upsert(initial_payload, on_conflict="name").execute()
+            self.client.table("prototypes").upsert(prototype_payload, on_conflict="name").execute()
 
             self.client.table("prototype_versions").insert(
                 {
@@ -127,7 +124,7 @@ class SupabasePlatformStore(MetadataLookup):
             ).execute()
 
         else:
-            self.client.table("prototypes").upsert(initial_payload, on_conflict="name").execute()
+            self.client.table("prototypes").upsert(prototype_payload, on_conflict="name").execute()
 
         self._ensure_route(
             route_id=route_id,
