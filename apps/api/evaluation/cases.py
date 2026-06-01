@@ -10,6 +10,24 @@ from platform_sdk.errors import PlatformError, redact_sensitive_text
 
 
 CaseType = Literal["happy_path", "retrieval", "missing_auth", "proposed_write", "structured_error"]
+SUPPORTED_SCORERS = {
+    "correctness",
+    "guidelines",
+    "platform_contract",
+    "relevance_to_query",
+    "retrieval_groundedness",
+    "retrieval_relevance",
+    "safety",
+    "tool_call_correctness",
+}
+LIST_EXPECTATION_KEYS = {
+    "business_guidelines",
+    "expected_facts",
+    "expected_tool_calls",
+    "required_audit_event_types",
+}
+STRING_EXPECTATION_KEYS = {"expected_action_status", "expected_error_code"}
+INTEGER_EXPECTATION_KEYS = {"max_latency_ms"}
 
 
 class EvalCase(BaseModel):
@@ -30,6 +48,28 @@ class EvalCase(BaseModel):
     def require_platform_contract(cls, value: list[str]) -> list[str]:
         if "platform_contract" not in value:
             raise ValueError("platform_contract scorer is required")
+        unsupported = sorted(set(value) - SUPPORTED_SCORERS)
+        if unsupported:
+            raise ValueError(f"unsupported scorers: {', '.join(unsupported)}")
+        return value
+
+    @field_validator("expectations")
+    @classmethod
+    def validate_expectations(cls, value: dict[str, Any]) -> dict[str, Any]:
+        for key in LIST_EXPECTATION_KEYS:
+            expectation = value.get(key)
+            if expectation is not None and (
+                not isinstance(expectation, list) or not all(isinstance(item, str) for item in expectation)
+            ):
+                raise ValueError(f"{key} must be a list of strings")
+        for key in STRING_EXPECTATION_KEYS:
+            expectation = value.get(key)
+            if expectation is not None and not isinstance(expectation, str):
+                raise ValueError(f"{key} must be a string")
+        for key in INTEGER_EXPECTATION_KEYS:
+            expectation = value.get(key)
+            if expectation is not None and (not isinstance(expectation, int) or isinstance(expectation, bool)):
+                raise ValueError(f"{key} must be an integer")
         return value
 
     def redacted_input(self) -> str:
@@ -92,6 +132,12 @@ def load_eval_cases(prototype_root: Path) -> list[EvalCase]:
 
     if errors:
         raise _invalid_case("Evaluation cases failed validation", {"path": str(path), "errors": errors})
+    duplicate_case_ids = sorted({case.case_id for case in cases if [item.case_id for item in cases].count(case.case_id) > 1})
+    if duplicate_case_ids:
+        raise _invalid_case(
+            "Evaluation case IDs must be unique",
+            {"path": str(path), "duplicate_case_ids": duplicate_case_ids},
+        )
     if len(cases) < 5:
         raise _invalid_case("At least five evaluation cases are required", {"path": str(path), "case_count": len(cases)})
     return cases

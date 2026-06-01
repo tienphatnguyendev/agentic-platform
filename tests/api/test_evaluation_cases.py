@@ -108,3 +108,106 @@ cases:
 
     assert exc.value.error_code == "EVALUATION_CASE_INVALID"
     assert exc.value.component == "evaluation_cases"
+
+
+def test_duplicate_eval_case_ids_raise_platform_error(tmp_path: Path) -> None:
+    prototype_root = tmp_path / "support_agent"
+    evals_root = prototype_root / "evals"
+    evals_root.mkdir(parents=True)
+    (evals_root / "cases.yaml").write_text(
+        """
+cases:
+  - id: duplicate_case
+    name: one
+    input: hello
+    case_type: happy_path
+    actor_id: local_builder
+    hard_failure: true
+    allow_nondeterminism: true
+    expectations: {}
+    scorers:
+      - platform_contract
+  - id: duplicate_case
+    name: two
+    input: hello again
+    case_type: happy_path
+    actor_id: local_builder
+    hard_failure: true
+    allow_nondeterminism: true
+    expectations: {}
+    scorers:
+      - platform_contract
+  - id: case_3
+    name: three
+    input: hello
+    case_type: happy_path
+    actor_id: local_builder
+    hard_failure: true
+    allow_nondeterminism: true
+    expectations: {}
+    scorers:
+      - platform_contract
+  - id: case_4
+    name: four
+    input: hello
+    case_type: happy_path
+    actor_id: local_builder
+    hard_failure: true
+    allow_nondeterminism: true
+    expectations: {}
+    scorers:
+      - platform_contract
+  - id: case_5
+    name: five
+    input: hello
+    case_type: happy_path
+    actor_id: local_builder
+    hard_failure: true
+    allow_nondeterminism: true
+    expectations: {}
+    scorers:
+      - platform_contract
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(PlatformError) as exc:
+        load_eval_cases(prototype_root)
+
+    assert exc.value.error_code == "EVALUATION_CASE_INVALID"
+    assert exc.value.details["duplicate_case_ids"] == ["duplicate_case"]
+
+
+@pytest.mark.parametrize(
+    ("expectations", "scorers"),
+    [
+        (
+            {"expected_tool_calls": "support-kb.search"},
+            ["platform_contract"],
+        ),
+        (
+            {"max_latency_ms": "fast"},
+            ["platform_contract"],
+        ),
+        (
+            {},
+            ["retrieval_groundednes", "platform_contract"],
+        ),
+    ],
+)
+def test_eval_case_contract_rejects_malformed_expectations_and_scorers(
+    expectations: dict[str, object],
+    scorers: list[str],
+) -> None:
+    with pytest.raises(ValueError):
+        EvalCase(
+            id="case_123",
+            name="bad",
+            input="hello",
+            case_type="retrieval",
+            actor_id="local_builder",
+            hard_failure=True,
+            allow_nondeterminism=True,
+            expectations=expectations,
+            scorers=scorers,
+        )

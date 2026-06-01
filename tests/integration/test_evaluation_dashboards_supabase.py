@@ -95,6 +95,27 @@ def test_migration_defines_evaluation_dashboard_tables() -> None:
     assert "idx_dashboard_metric_snapshots_lookup" in sql
 
 
+def test_migration_defines_evaluation_dashboard_integrity_constraints() -> None:
+    sql = MIGRATION.read_text(encoding="utf-8")
+
+    for constraint in (
+        "check (case_count >= 0)",
+        "check (pass_count >= 0)",
+        "check (fail_count >= 0)",
+        "check (error_count >= 0)",
+        "check (pass_rate >= 0 and pass_rate <= 1)",
+        "check (latency_ms is null or latency_ms >= 0)",
+        "unique (evaluation_item_id, scorer_name)",
+        "check (score_value is null or (score_value >= 0 and score_value <= 1))",
+        "check (window_end >= window_start)",
+        "check (metric_value >= 0)",
+    ):
+        assert constraint in sql
+
+    assert "ensure_evaluation_item_run_matches" in sql
+    assert "evaluation item prototype_run_id must match evaluation run prototype/version/environment" in sql
+
+
 def _client() -> Any:
     url = os.getenv("SUPABASE_URL")
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
