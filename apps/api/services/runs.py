@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from inspect import isawaitable
 from pathlib import Path
 from typing import Any
@@ -120,11 +121,14 @@ class RunService:
 
         try:
             entrypoint = load_runtime_entrypoint(self.prototypes_root / run["prototype_name"])
-            runtime = PlatformRuntimeAdapter(self.store)
+            runtime = _ScopedPlatformRuntime(PlatformRuntimeAdapter(self.store))
             with platform_context(deps), platform_runtime(runtime):
-                result = entrypoint(message, deps)
-                if isawaitable(result):
-                    result = await result
+                try:
+                    result = entrypoint(message, deps)
+                    if isawaitable(result):
+                        result = await result
+                finally:
+                    runtime.deactivate()
             assistant_message = redact_sensitive_text(str(result))
             assistant_message_id = self.store.insert_message(
                 {
@@ -300,3 +304,95 @@ class RunService:
                 details={"prototype_run_id": run_id},
             )
         return run
+
+
+class _ScopedPlatformRuntime:
+    def __init__(self, runtime: PlatformRuntimeAdapter) -> None:
+        self._runtime = runtime
+        self._active = True
+
+    def deactivate(self) -> None:
+        self._active = False
+
+    def require_permission(self, deps: PlatformDeps, permission: str) -> None:
+        self._ensure_active(deps)
+        self._runtime.require_permission(deps, permission)
+
+    def current_user(self, deps: PlatformDeps):
+        self._ensure_active(deps)
+        return self._runtime.current_user(deps)
+
+    def database(self, name: str, deps: PlatformDeps) -> Any:
+        self._ensure_active(deps)
+        return _ScopedRuntimeResource(self, self._runtime.database(name, deps), deps)
+
+    def service(self, name: str, deps: PlatformDeps) -> Any:
+        self._ensure_active(deps)
+        return _ScopedRuntimeResource(self, self._runtime.service(name, deps), deps)
+
+    def record_feedback(
+        self,
+        feedback: Mapping[str, Any],
+        deps: PlatformDeps | None = None,
+    ) -> dict[str, object]:
+        self._ensure_active(deps)
+        return self._runtime.record_feedback(feedback, deps)
+
+    def _ensure_active(self, deps: PlatformDeps | None = None) -> None:
+        if self._active:
+            return
+        raise PlatformError(
+            error_code="CONFIGURATION_ERROR",
+            message="Platform runtime context is no longer active",
+            component="runs",
+            retryable=False,
+            prototype_namespace=deps.prototype_namespace if deps is not None else None,
+            prototype_run_id=deps.prototype_run_id if deps is not None else None,
+            trace_id=deps.trace_id if deps is not None else None,
+        )
+
+
+class _ScopedRuntimeResource:
+    def __init__(
+        self,
+        scope: _ScopedPlatformRuntime,
+        resource: Any,
+        deps: PlatformDeps,
+    ) -> None:
+        self._scope = scope
+        self._resource = resource
+        self._entered_resource: Any | None = None
+        self._deps = deps
+
+    async def __aenter__(self) -> _ScopedRuntimeResource:
+        self._scope._ensure_active(self._deps)
+        enter = getattr(self._resource, "__aenter__", None)
+        if enter is None:
+            self._entered_resource = self._resource
+            return self
+        entered = enter()
+        self._entered_resource = await entered if isawaitable(entered) else entered
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        resource = self._entered_resource or self._resource
+        exit_ = getattr(resource, "__aexit__", None)
+        if exit_ is None:
+            return None
+        result = exit_(exc_type, exc, tb)
+        if isawaitable(result):
+            await result
+        return None
+
+    def __getattr__(self, name: str) -> Any:
+        resource = self._entered_resource or self._resource
+        attr = getattr(resource, name)
+        if not callable(attr):
+            self._scope._ensure_active(self._deps)
+            return attr
+
+        def checked_call(*args: object, **kwargs: object) -> Any:
+            self._scope._ensure_active(self._deps)
+            return attr(*args, **kwargs)
+
+        return checked_call

@@ -8,6 +8,8 @@ import pytest
 
 import apps.api.main as api_main
 from apps.api.services.runs import RunService
+from platform_sdk import current_user, get_database, get_service, record_feedback
+from platform_sdk.errors import PlatformError
 
 
 class MessageStore:
@@ -56,6 +58,32 @@ class MessageStore:
             }
         ]
         self.audit_events: list[dict[str, object]] = []
+        self.declared_tools = {
+            ("version_123", "support-kb", "search"): {
+                "prototype_name": "support_agent",
+                "tool_name": "support-kb.search",
+                "tool_kind": "database",
+                "tool_mode": "read",
+                "connector_name": "support-kb",
+                "connector_action": "search",
+            },
+            ("version_123", "jira", "create_ticket"): {
+                "prototype_name": "support_agent",
+                "tool_name": "jira.create_ticket",
+                "tool_kind": "service",
+                "tool_mode": "proposed_write",
+                "connector_name": "jira",
+                "connector_action": "create_ticket",
+            },
+        }
+        self.kb_rows = [
+            {
+                "document_id": "support_kb_refunds",
+                "title": "Refund policy",
+                "body": "Refunds are available within 30 days.",
+                "tags": ["refunds"],
+            }
+        ]
 
     def run_by_id(self, run_id: str):
         assert run_id == "run_123"
@@ -73,6 +101,12 @@ class MessageStore:
                 "role": "builder",
             }
         return None
+
+    def actor_has_permission(self, prototype_name: str, actor_id: str, permission: str) -> bool:
+        return (prototype_name, actor_id, permission) == ("support_agent", "local_builder", "chat")
+
+    def declared_tool(self, prototype_version_id: str, connector_name: str, connector_action: str):
+        return self.declared_tools.get((prototype_version_id, connector_name, connector_action))
 
     def route_for_version(self, version_id: str):
         assert version_id == "version_123"
@@ -106,6 +140,42 @@ class MessageStore:
         audit_event_id = f"audit_{len(self.audit_events) + 1}"
         self.audit_events.append({"audit_event_id": audit_event_id, **event})
         return audit_event_id
+
+    def insert_tool_call(self, row: dict[str, object]) -> str:
+        tool_call_id = f"tool_call_{len(self.tool_calls) + 1}"
+        self.tool_calls.append({"tool_call_id": tool_call_id, **row})
+        return tool_call_id
+
+    def update_tool_call_status(
+        self,
+        tool_call_id: str,
+        status: str,
+        error_code: str | None,
+        output_snapshot: dict[str, object],
+    ) -> None:
+        row = next(item for item in self.tool_calls if item["tool_call_id"] == tool_call_id)
+        row["status"] = status
+        row["error_code"] = error_code
+        row["output_snapshot"] = output_snapshot
+
+    def insert_service_action(self, row: dict[str, object]) -> str:
+        service_action_id = f"service_action_{len(self.service_actions) + 1}"
+        self.service_actions.append({"service_action_id": service_action_id, **row})
+        return service_action_id
+
+    def insert_feedback_event(self, row: dict[str, object]) -> str:
+        feedback_event_id = f"feedback_{len(self.feedback_events) + 1}"
+        self.feedback_events.append({"feedback_event_id": feedback_event_id, **row})
+        return feedback_event_id
+
+    def search_support_kb(self, query: str, limit: int):
+        return self.kb_rows[:limit]
+
+    def message_belongs_to_run(self, run_id: str, message_id: str) -> bool:
+        return any(
+            message["prototype_run_id"] == run_id and message["message_id"] == message_id
+            for message in self.messages
+        )
 
     def messages_for_run(self, run_id: str):
         assert run_id == "run_123"
@@ -335,3 +405,78 @@ def test_execute_message_persists_and_returns_redacted_content(
     assert "[REDACTED]" in serialized
     assert "sk-user-secret" not in serialized
     assert "sk-assistant-secret" not in serialized
+
+
+def test_execute_message_installs_runtime_adapter_for_sdk_helpers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_entrypoint(message: str, deps) -> str:
+        user = current_user()
+        async with get_database("support-kb", ctx=deps) as db:
+            results = await db.vector_search("refund sk-query-secret", limit=2)
+        async with get_service("jira", ctx=deps) as jira:
+            action = await jira.create_issue("billing sk-ticket-secret", "high")
+        feedback = record_feedback({"rating": "thumbs_up", "comment": "useful sk-feedback"}, ctx=deps)
+        return f"{user.actor_id}:{results[0]['title']}:{action['status']}:{feedback['rating']}"
+
+    monkeypatch.setattr("apps.api.services.runs.load_runtime_entrypoint", lambda root: fake_entrypoint)
+    store = MessageStore()
+    service = RunService(store=store, prototypes_root=Path("prototypes"))  # type: ignore[arg-type]
+
+    result = asyncio.run(service.execute_message("run_123", "Need a refund"))
+
+    assert result["assistant_message"] == "local_builder:Refund policy:proposed:thumbs_up"
+    assert store.tool_calls[-2]["tool_name"] == "support-kb.search"
+    assert store.tool_calls[-2]["status"] == "succeeded"
+    assert store.tool_calls[-1]["tool_name"] == "jira.create_ticket"
+    assert store.service_actions[-1]["status"] == "proposed"
+    assert store.service_actions[-1]["payload_snapshot"]["issue"] == "billing [REDACTED]"
+    assert store.feedback_events[-1]["rating"] == "thumbs_up"
+    assert store.feedback_events[-1]["comment_redacted"] == "useful [REDACTED]"
+
+
+def test_execute_message_deactivates_runtime_for_background_tasks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    background: dict[str, object] = {}
+
+    async def fake_entrypoint(message: str, deps) -> str:
+        release = asyncio.Event()
+        observed: dict[str, object] = {}
+
+        async def late_sdk_call() -> None:
+            await release.wait()
+            try:
+                current_user()
+            except PlatformError as exc:
+                observed["error_code"] = exc.error_code
+                observed["prototype_run_id"] = exc.prototype_run_id
+            else:
+                observed["error_code"] = "NO_ERROR"
+
+        background["release"] = release
+        background["observed"] = observed
+        background["task"] = asyncio.create_task(late_sdk_call())
+        return "done"
+
+    async def run_scenario() -> dict[str, object]:
+        result = await service.execute_message("run_123", "Need help")
+        release = background["release"]
+        assert isinstance(release, asyncio.Event)
+        release.set()
+        task = background["task"]
+        assert isinstance(task, asyncio.Task)
+        await task
+        return result
+
+    monkeypatch.setattr("apps.api.services.runs.load_runtime_entrypoint", lambda root: fake_entrypoint)
+    store = MessageStore()
+    service = RunService(store=store, prototypes_root=Path("prototypes"))  # type: ignore[arg-type]
+
+    result = asyncio.run(run_scenario())
+
+    assert result["status"] == "succeeded"
+    observed = background["observed"]
+    assert isinstance(observed, dict)
+    assert observed["error_code"] == "CONFIGURATION_ERROR"
+    assert observed["prototype_run_id"] == "run_123"
