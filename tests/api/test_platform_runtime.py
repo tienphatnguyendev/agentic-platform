@@ -28,12 +28,18 @@ def _deps(**overrides: object) -> PlatformDeps:
 
 
 class FakeStore:
-    def __init__(self, *, fail_service_action_insert: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        fail_service_action_insert: bool = False,
+        fail_kb_search: bool = False,
+    ) -> None:
         self.tool_calls: list[dict[str, Any]] = []
         self.service_actions: list[dict[str, Any]] = []
         self.audit_events: list[dict[str, Any]] = []
         self.feedback_events: list[dict[str, Any]] = []
         self.fail_service_action_insert = fail_service_action_insert
+        self.fail_kb_search = fail_kb_search
         self.permissions = {("support_agent", "local_builder", "chat")}
         self.identities = {
             "local_builder": {
@@ -133,6 +139,8 @@ class FakeStore:
         return (run_id, message_id) in self.messages
 
     def search_support_kb(self, query: str, limit: int) -> list[dict[str, Any]]:
+        if self.fail_kb_search:
+            raise RuntimeError("support-kb sk-search failed")
         return self.kb_rows[:limit]
 
 
@@ -235,6 +243,23 @@ def test_jira_create_issue_marks_tool_call_failed_on_store_error() -> None:
     assert store.tool_calls[0]["output_snapshot"]["error"] == "database [REDACTED] failed"
 
 
+def test_support_kb_search_failure_uses_structured_connector_error() -> None:
+    async def run() -> None:
+        async with runtime.database("support-kb", _deps()) as db:
+            await db.vector_search("refund")
+
+    store = FakeStore(fail_kb_search=True)
+    runtime = PlatformRuntimeAdapter(store)
+
+    with pytest.raises(PlatformError) as exc:
+        asyncio.run(run())
+
+    assert exc.value.error_code == "CONNECTOR_ERROR"
+    assert exc.value.audit_event_id == "audit_1"
+    assert store.tool_calls[0]["status"] == "failed"
+    assert store.audit_events[0]["event_type"] == "connector.failed"
+
+
 def test_declared_tool_mode_mismatch_is_audited() -> None:
     store = FakeStore()
     store.declared_tools[("version_123", "jira", "create_ticket")]["tool_mode"] = "read"
@@ -273,3 +298,13 @@ def test_record_feedback_invalid_rating_preserves_run_context() -> None:
     assert exc.value.error_code == "CONFIGURATION_ERROR"
     assert exc.value.prototype_run_id == "run_123"
     assert exc.value.trace_id == "trace_123"
+
+
+def test_record_feedback_rejects_non_string_message_id() -> None:
+    runtime = PlatformRuntimeAdapter(FakeStore())
+
+    with pytest.raises(PlatformError) as exc:
+        runtime.record_feedback({"rating": "thumbs_up", "message_id": 123}, deps=_deps())
+
+    assert exc.value.error_code == "CONFIGURATION_ERROR"
+    assert exc.value.prototype_run_id == "run_123"

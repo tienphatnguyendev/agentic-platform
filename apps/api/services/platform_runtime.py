@@ -140,6 +140,17 @@ class PlatformRuntimeAdapter:
                 details={"rating": rating},
             )
         message_id = feedback.get("message_id")
+        if message_id is not None and not isinstance(message_id, str):
+            raise PlatformError(
+                error_code="CONFIGURATION_ERROR",
+                message="Feedback message_id must be a string",
+                component="platform_runtime",
+                retryable=False,
+                prototype_namespace=deps.prototype_namespace,
+                prototype_run_id=deps.prototype_run_id,
+                trace_id=deps.trace_id,
+                details={"message_id_type": type(message_id).__name__},
+            )
         if isinstance(message_id, str) and not self.store.message_belongs_to_run(deps.prototype_run_id, message_id):
             audit_event_id = self._audit(
                 deps,
@@ -380,21 +391,7 @@ class SupportKnowledgeBaseConnector:
             self.runtime.update_tool_call(tool_call_id, "succeeded", None, _snapshot(output))
             return results
         except Exception as exc:
-            self.runtime.update_tool_call(
-                tool_call_id,
-                "failed",
-                "CONNECTOR_ERROR",
-                _snapshot({"error": str(exc)}),
-            )
-            raise PlatformError(
-                error_code="CONNECTOR_ERROR",
-                message="support-kb search failed",
-                component="platform_runtime",
-                retryable=True,
-                prototype_namespace=self.deps.prototype_namespace,
-                prototype_run_id=self.deps.prototype_run_id,
-                trace_id=self.deps.trace_id,
-            ) from exc
+            raise self.runtime.fail_tool_call(self.deps, tool_call_id, "support-kb", exc) from exc
 
 
 class FakeJiraService:
