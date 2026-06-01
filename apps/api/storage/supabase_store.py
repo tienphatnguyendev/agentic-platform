@@ -32,6 +32,16 @@ class SupabasePlatformStore(MetadataLookup):
         response = self.client.table("local_identities").select("actor_id").eq("actor_id", actor_id).limit(1).execute()
         return bool(response.data)
 
+    def actor_by_id(self, actor_id: str) -> dict[str, Any] | None:
+        response = (
+            self.client.table("local_identities")
+            .select("actor_id,display_name,role")
+            .eq("actor_id", actor_id)
+            .limit(1)
+            .execute()
+        )
+        return response.data[0] if response.data else None
+
     def model_alias_enabled(self, alias: str) -> bool:
         response = (
             self.client.table("model_aliases")
@@ -68,6 +78,10 @@ class SupabasePlatformStore(MetadataLookup):
 
     def active_prototype(self, name: str) -> dict[str, Any] | None:
         response = self.client.table("prototypes").select("*").eq("name", name).limit(1).execute()
+        return response.data[0] if response.data else None
+
+    def active_prototype_by_namespace(self, namespace: str) -> dict[str, Any] | None:
+        response = self.client.table("prototypes").select("*").eq("namespace", namespace).limit(1).execute()
         return response.data[0] if response.data else None
 
     def list_prototypes(self) -> list[dict[str, Any]]:
@@ -137,6 +151,120 @@ class SupabasePlatformStore(MetadataLookup):
         self.client.table("model_calls").insert(row).execute()
         return model_call_id
 
+    def declared_tool(
+        self,
+        prototype_version_id: str,
+        connector_name: str,
+        connector_action: str,
+    ) -> dict[str, Any] | None:
+        response = (
+            self.client.table("prototype_tools")
+            .select("prototype_name,tool_name,tool_kind,tool_mode,connector_name,connector_action")
+            .eq("prototype_version_id", prototype_version_id)
+            .eq("connector_name", connector_name)
+            .eq("connector_action", connector_action)
+            .limit(1)
+            .execute()
+        )
+        return response.data[0] if response.data else None
+
+    def insert_tool_call(self, row: dict[str, Any]) -> str:
+        tool_call_id = row.get("tool_call_id") or f"tool_call_{uuid4().hex}"
+        payload = {"tool_call_id": tool_call_id, **row}
+        self.client.table("tool_calls").insert(payload).execute()
+        return tool_call_id
+
+    def update_tool_call_status(
+        self,
+        tool_call_id: str,
+        status: str,
+        error_code: str | None,
+        output_snapshot: dict[str, Any],
+    ) -> None:
+        payload: dict[str, Any] = {
+            "status": status,
+            "error_code": error_code,
+            "output_snapshot": output_snapshot,
+        }
+        if status in {"succeeded", "failed", "denied"}:
+            payload["completed_at"] = datetime.now(UTC).isoformat()
+        self.client.table("tool_calls").update(payload).eq("tool_call_id", tool_call_id).execute()
+
+    def insert_service_action(self, row: dict[str, Any]) -> str:
+        service_action_id = row.get("service_action_id") or f"service_action_{uuid4().hex}"
+        payload = {"service_action_id": service_action_id, **row}
+        self.client.table("service_actions").insert(payload).execute()
+        return service_action_id
+
+    def service_action_by_id(self, service_action_id: str) -> dict[str, Any] | None:
+        response = (
+            self.client.table("service_actions")
+            .select("*")
+            .eq("service_action_id", service_action_id)
+            .limit(1)
+            .execute()
+        )
+        return response.data[0] if response.data else None
+
+    def update_service_action_status(self, service_action_id: str, status: str) -> None:
+        payload: dict[str, Any] = {"status": status, "decided_at": datetime.now(UTC).isoformat()}
+        self.client.table("service_actions").update(payload).eq("service_action_id", service_action_id).execute()
+
+    def insert_service_action_decision(self, row: dict[str, Any]) -> str:
+        decision_id = row.get("service_action_decision_id") or f"service_action_decision_{uuid4().hex}"
+        payload = {"service_action_decision_id": decision_id, **row}
+        self.client.table("service_action_decisions").insert(payload).execute()
+        return decision_id
+
+    def insert_feedback_event(self, row: dict[str, Any]) -> str:
+        feedback_event_id = row.get("feedback_event_id") or f"feedback_{uuid4().hex}"
+        payload = {"feedback_event_id": feedback_event_id, **row}
+        self.client.table("feedback_events").insert(payload).execute()
+        return feedback_event_id
+
+    def feedback_event_by_id(self, feedback_event_id: str) -> dict[str, Any] | None:
+        response = (
+            self.client.table("feedback_events")
+            .select("*")
+            .eq("feedback_event_id", feedback_event_id)
+            .limit(1)
+            .execute()
+        )
+        return response.data[0] if response.data else None
+
+    def mark_feedback_eval_candidate(self, feedback_event_id: str, metadata_snapshot: dict[str, Any]) -> None:
+        self.client.table("feedback_events").update(
+            {"is_eval_candidate": True, "metadata_snapshot": metadata_snapshot}
+        ).eq("feedback_event_id", feedback_event_id).execute()
+
+    def message_belongs_to_run(self, run_id: str, message_id: str) -> bool:
+        response = (
+            self.client.table("chat_messages")
+            .select("message_id")
+            .eq("prototype_run_id", run_id)
+            .eq("message_id", message_id)
+            .limit(1)
+            .execute()
+        )
+        return bool(response.data)
+
+    def search_support_kb(self, query: str, limit: int) -> list[dict[str, Any]]:
+        response = (
+            self.client.table("support_kb_documents")
+            .select("document_id,title,body,tags")
+            .eq("enabled", True)
+            .limit(limit)
+            .execute()
+        )
+        rows = response.data or []
+        words = {part.lower() for part in query.split() if part.strip()}
+        ranked = [
+            row
+            for row in rows
+            if not words or any(word in row["title"].lower() or word in row["body"].lower() for word in words)
+        ]
+        return ranked[:limit] or rows[:limit]
+
     def update_model_call_status(
         self,
         model_call_id: str,
@@ -167,6 +295,61 @@ class SupabasePlatformStore(MetadataLookup):
             )
             .eq("prototype_run_id", run_id)
             .order("started_at")
+            .execute()
+        )
+        return response.data or []
+
+    def tool_calls_for_run(self, run_id: str) -> list[dict[str, Any]]:
+        response = (
+            self.client.table("tool_calls")
+            .select(
+                "tool_call_id,connector_name,connector_action,tool_name,tool_mode,status,error_code,"
+                "input_snapshot,output_snapshot,started_at,completed_at"
+            )
+            .eq("prototype_run_id", run_id)
+            .order("started_at")
+            .execute()
+        )
+        return response.data or []
+
+    def service_actions_for_run(self, run_id: str) -> list[dict[str, Any]]:
+        response = (
+            self.client.table("service_actions")
+            .select(
+                "service_action_id,connector_name,connector_action,tool_call_id,status,action_summary,"
+                "payload_snapshot,created_at,decided_at"
+            )
+            .eq("prototype_run_id", run_id)
+            .order("created_at")
+            .execute()
+        )
+        return response.data or []
+
+    def service_action_decisions_for_run(self, run_id: str) -> list[dict[str, Any]]:
+        actions = self.service_actions_for_run(run_id)
+        action_ids = [action["service_action_id"] for action in actions]
+        if not action_ids:
+            return []
+        response = (
+            self.client.table("service_action_decisions")
+            .select(
+                "service_action_decision_id,service_action_id,reviewer_actor_id,decision,"
+                "reason_redacted,metadata_snapshot,audit_event_id,created_at"
+            )
+            .in_("service_action_id", action_ids)
+            .order("created_at")
+            .execute()
+        )
+        return response.data or []
+
+    def feedback_events_for_run(self, run_id: str) -> list[dict[str, Any]]:
+        response = (
+            self.client.table("feedback_events")
+            .select(
+                "feedback_event_id,message_id,rating,comment_redacted,is_eval_candidate,metadata_snapshot,created_at"
+            )
+            .eq("prototype_run_id", run_id)
+            .order("created_at")
             .execute()
         )
         return response.data or []
