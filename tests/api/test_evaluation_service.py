@@ -4,8 +4,11 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from apps.api.services.evaluations import EvaluationService
-from apps.api.services.mlflow_eval import JudgeMode, MlflowEvaluationResult
+from apps.api.services.mlflow_eval import JudgeMode, MlflowCaseResult, MlflowEvaluationResult
+from platform_sdk.errors import PlatformError
 
 
 class FakeStore:
@@ -122,42 +125,62 @@ class FakeRunService:
 
 
 class FakeMlflowAdapter:
+    def __init__(self, *, include_mlflow_score: bool = False, case_results: list[MlflowCaseResult] | None = None) -> None:
+        self.include_mlflow_score = include_mlflow_score
+        self.case_results = case_results
+        self.predictions: list[dict[str, Any]] = []
+
     def evaluate_cases(self, *, cases, predict_fn, platform_scores, judge_mode):
+        self.predictions = [predict_fn(case.mlflow_record()) for case in cases]
+        if self.case_results is not None:
+            case_results = self.case_results
+        else:
+            case_results = [
+                MlflowCaseResult(
+                    case_id=case.case_id,
+                    mlflow_run_id="mlflow_run_123",
+                    mlflow_trace_id=None,
+                    score_summary={
+                        **(
+                            {
+                                "correctness": {
+                                    "scorer_kind": "mlflow_builtin",
+                                    "score_value": 0.9,
+                                    "passed": True,
+                                    "rationale_redacted": "Looks correct",
+                                    "metadata_snapshot": {"schema_version": "1"},
+                                }
+                            }
+                            if self.include_mlflow_score
+                            else {}
+                        ),
+                        "platform_contract": {
+                            "score_value": score.score_value,
+                            "passed": score.passed,
+                            "rationale_redacted": score.rationale_redacted,
+                        },
+                    },
+                    reason_codes=score.reason_codes,
+                )
+                for case, score in zip(cases, platform_scores, strict=True)
+            ]
         return MlflowEvaluationResult(
             mlflow_run_id="mlflow_run_123",
             mlflow_experiment_id="experiment_123",
             mlflow_dataset_id=None,
             reason_codes=[],
-            case_results=[
-                type(
-                    "CaseResult",
-                    (),
-                    {
-                        "case_id": case.case_id,
-                        "mlflow_run_id": "mlflow_run_123",
-                        "mlflow_trace_id": None,
-                        "score_summary": {
-                            "platform_contract": {
-                                "score_value": score.score_value,
-                                "passed": score.passed,
-                                "rationale_redacted": score.rationale_redacted,
-                            }
-                        },
-                        "reason_codes": score.reason_codes,
-                    },
-                )()
-                for case, score in zip(cases, platform_scores, strict=True)
-            ],
+            case_results=case_results,
         )
 
 
 def test_evaluation_service_runs_cases_through_run_service() -> None:
     store = FakeStore()
     run_service = FakeRunService()
+    mlflow_adapter = FakeMlflowAdapter()
     service = EvaluationService(
         store=store,
         run_service=run_service,
-        mlflow_adapter=FakeMlflowAdapter(),
+        mlflow_adapter=mlflow_adapter,
         prototypes_root=Path("prototypes"),
     )
 
@@ -178,3 +201,89 @@ def test_evaluation_service_runs_cases_through_run_service() -> None:
     assert store.evaluation_runs[-1]["pass_count"] == 2
     assert store.items[0]["prototype_run_id"] == "run_1"
     assert store.scores[0]["scorer_name"] == "platform_contract"
+    assert mlflow_adapter.predictions[0]["assistant_message"] == "Support response"
+    assert mlflow_adapter.predictions[0]["status"] == "succeeded"
+
+
+def test_evaluation_service_persists_mlflow_scores() -> None:
+    store = FakeStore()
+    service = EvaluationService(
+        store=store,
+        run_service=FakeRunService(),
+        mlflow_adapter=FakeMlflowAdapter(include_mlflow_score=True),
+        prototypes_root=Path("prototypes"),
+    )
+
+    asyncio.run(
+        service.run_evaluation(
+            prototype_name="support_agent",
+            actor_id="local_builder",
+            case_ids=["support_agent_case_001"],
+            include_eval_candidates=False,
+            judge_mode=JudgeMode.DISABLED,
+        )
+    )
+
+    assert [score["scorer_name"] for score in store.scores] == ["correctness", "platform_contract"]
+    assert store.scores[0]["scorer_kind"] == "mlflow_builtin"
+    assert store.scores[0]["score_value"] == 0.9
+
+
+def test_evaluation_service_finalizes_run_when_mlflow_fails() -> None:
+    class FailingMlflowAdapter(FakeMlflowAdapter):
+        def evaluate_cases(self, *, cases, predict_fn, platform_scores, judge_mode):
+            raise PlatformError(
+                error_code="MLFLOW_EVALUATION_ERROR",
+                message="MLflow failed",
+                component="mlflow_eval",
+                retryable=True,
+            )
+
+    store = FakeStore()
+    service = EvaluationService(
+        store=store,
+        run_service=FakeRunService(),
+        mlflow_adapter=FailingMlflowAdapter(),
+        prototypes_root=Path("prototypes"),
+    )
+
+    with pytest.raises(PlatformError):
+        asyncio.run(
+            service.run_evaluation(
+                prototype_name="support_agent",
+                actor_id="local_builder",
+                case_ids=["support_agent_case_001"],
+                include_eval_candidates=False,
+                judge_mode=JudgeMode.DISABLED,
+            )
+        )
+
+    assert store.evaluation_runs[-1]["status"] == "error"
+    assert store.evaluation_runs[-1]["error_code"] == "MLFLOW_EVALUATION_ERROR"
+    assert store.audit_events[-1]["event_type"] == "evaluation.failed"
+    assert store.audit_events[-1]["status"] == "failed"
+
+
+def test_evaluation_service_rejects_missing_mlflow_case_results() -> None:
+    store = FakeStore()
+    service = EvaluationService(
+        store=store,
+        run_service=FakeRunService(),
+        mlflow_adapter=FakeMlflowAdapter(case_results=[]),
+        prototypes_root=Path("prototypes"),
+    )
+
+    with pytest.raises(PlatformError) as exc:
+        asyncio.run(
+            service.run_evaluation(
+                prototype_name="support_agent",
+                actor_id="local_builder",
+                case_ids=["support_agent_case_001"],
+                include_eval_candidates=False,
+                judge_mode=JudgeMode.DISABLED,
+            )
+        )
+
+    assert exc.value.error_code == "EVALUATION_RESULT_INVALID"
+    assert exc.value.details["missing_case_ids"] == ["support_agent_case_001"]
+    assert store.evaluation_runs[-1]["status"] == "error"
