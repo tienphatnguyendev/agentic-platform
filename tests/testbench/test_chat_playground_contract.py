@@ -3,13 +3,22 @@ from __future__ import annotations
 from pathlib import Path
 
 
-def test_testbench_contains_chat_playground_controls() -> None:
+def test_testbench_contains_platform_engineer_console_controls() -> None:
     source = Path("apps/testbench/app.py").read_text()
 
-    assert "Agentic Platform Chat Playground" in source
+    assert "Platform Engineer Console" in source
     assert "st.chat_input" in source
-    assert "/prototypes" in source
-    assert "/runs" in source
-    assert "/feedback" in source
-    assert "/eval-candidates" in source
-    assert "/service-actions/" in source
+    for tab_name in ("Chat", "Runs", "Evaluations", "Dashboard", "Evidence"):
+        assert tab_name in source
+    for endpoint in (
+        "/prototypes",
+        "/runs",
+        "/evaluations/",
+        "/dashboard/summary",
+        "/dashboard/runs",
+        "/dashboard/errors",
+    ):
+        assert endpoint in source
+    assert ".rstrip(\"/\")" in source
+    assert "safe_api_get" in source
+    assert "safe_api_post" in source
