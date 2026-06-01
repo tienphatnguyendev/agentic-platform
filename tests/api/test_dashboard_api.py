@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 import apps.api.main as api_main
 from apps.api.services.dashboard import DashboardService
+from apps.api.storage.supabase_store import KNOWN_DASHBOARD_ERROR_CODES
 
 
 class FakeDashboardService:
@@ -167,3 +168,7 @@ def test_dashboard_service_errors_use_authoritative_error_counts() -> None:
     service = DashboardService(FakeDashboardStore())  # type: ignore[arg-type]
 
     assert service.errors(prototype_name="support_agent") == [{"error_code": "AUTH_DENIED", "count": 30}]
+
+
+def test_dashboard_error_counts_include_connector_errors() -> None:
+    assert "CONNECTOR_ERROR" in KNOWN_DASHBOARD_ERROR_CODES
