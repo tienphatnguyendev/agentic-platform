@@ -347,6 +347,60 @@ class SupabasePlatformStore(MetadataLookup):
         response = query.execute()
         return response.data or []
 
+    def dashboard_run_metrics(self, prototype_name: str | None = None) -> dict[str, Any]:
+        rows = self.recent_runs(prototype_name=prototype_name, limit=1000)
+        statuses = {status: 0 for status in ("created", "running", "succeeded", "failed", "cancelled")}
+        error_counts: dict[str, int] = {}
+        latencies: list[int] = []
+        for row in rows:
+            status = str(row.get("status"))
+            statuses[status] = statuses.get(status, 0) + 1
+            error_code = row.get("error_code")
+            if error_code:
+                error_counts[str(error_code)] = error_counts.get(str(error_code), 0) + 1
+            latency_ms = self._latency_ms_for_dashboard(row)
+            if latency_ms is not None:
+                latencies.append(latency_ms)
+        return {
+            "run_count": len(rows),
+            "sampled_run_count": len(latencies),
+            "succeeded_count": statuses.get("succeeded", 0),
+            "failed_count": statuses.get("failed", 0),
+            "error_counts": error_counts,
+            "latency_ms": latencies,
+        }
+
+    def dashboard_action_metrics(self, prototype_name: str | None = None) -> dict[str, Any]:
+        action_query = self.client.table("service_actions").select("status").limit(1000)
+        decision_query = self.client.table("service_action_decisions").select("service_action_decision_id").limit(1000)
+        if prototype_name:
+            action_query = action_query.eq("prototype_name", prototype_name)
+        actions = action_query.execute().data or []
+        decisions = decision_query.execute().data or []
+        action_statuses: dict[str, int] = {"proposed": 0, "confirmed_local_only": 0, "rejected": 0}
+        for action in actions:
+            status = str(action.get("status"))
+            if status in action_statuses:
+                action_statuses[status] += 1
+        return {
+            "proposed_actions": action_statuses,
+            "action_decisions": {"count": len(decisions)},
+        }
+
+    def dashboard_feedback_metrics(self, prototype_name: str | None = None) -> dict[str, int]:
+        query = self.client.table("feedback_events").select("rating,is_eval_candidate").limit(1000)
+        if prototype_name:
+            query = query.eq("prototype_name", prototype_name)
+        rows = query.execute().data or []
+        metrics = {"thumbs_up": 0, "thumbs_down": 0, "neutral": 0, "eval_candidates": 0}
+        for row in rows:
+            rating = str(row.get("rating"))
+            if rating in metrics:
+                metrics[rating] += 1
+            if row.get("is_eval_candidate"):
+                metrics["eval_candidates"] += 1
+        return metrics
+
     def recent_runs(self, prototype_name: str | None = None, limit: int = 25) -> list[dict[str, Any]]:
         query = (
             self.client.table("prototype_runs")
@@ -369,6 +423,18 @@ class SupabasePlatformStore(MetadataLookup):
     def error_rows_for_dashboard(self, prototype_name: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
         rows = self.recent_runs(prototype_name=prototype_name, limit=limit)
         return [row for row in rows if row.get("error_code")]
+
+    def _latency_ms_for_dashboard(self, run: dict[str, Any]) -> int | None:
+        started_at = run.get("started_at")
+        completed_at = run.get("completed_at")
+        if not started_at or not completed_at:
+            return None
+        try:
+            start = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
+            end = datetime.fromisoformat(str(completed_at).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return max(0, int((end - start).total_seconds() * 1000))
 
     def message_belongs_to_run(self, run_id: str, message_id: str) -> bool:
         response = (
