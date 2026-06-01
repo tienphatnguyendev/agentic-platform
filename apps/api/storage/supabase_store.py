@@ -223,34 +223,32 @@ class SupabasePlatformStore(MetadataLookup):
         audit_event: dict[str, Any],
         decision: dict[str, Any],
     ) -> tuple[str, str]:
-        status_response = (
-            self.client.table("service_actions")
-            .update({"status": new_status, "decided_at": datetime.now(UTC).isoformat()})
-            .eq("service_action_id", service_action_id)
-            .eq("status", "proposed")
-            .execute()
-        )
-        if not status_response.data:
-            raise PlatformError(
-                error_code="POLICY_DENIED",
-                message="Service action is no longer pending review",
-                component="supabase_store",
-                retryable=False,
-                details={"service_action_id": service_action_id},
-            )
-
+        audit_event_id = audit_event.get("audit_event_id") or f"audit_{uuid4().hex}"
+        decision_id = decision.get("service_action_decision_id") or f"service_action_decision_{uuid4().hex}"
         try:
-            audit_event_id = self.insert_audit_event(audit_event)
-            decision_id = self.insert_service_action_decision(
-                {"audit_event_id": audit_event_id, **decision}
-            )
+            response = self.client.rpc(
+                "decide_service_action_transaction",
+                {
+                    "p_service_action_id": service_action_id,
+                    "p_new_status": new_status,
+                    "p_audit_event_id": audit_event_id,
+                    "p_audit_event": audit_event,
+                    "p_decision_id": decision_id,
+                    "p_reviewer_actor_id": decision["reviewer_actor_id"],
+                    "p_decision": decision["decision"],
+                    "p_reason_redacted": decision.get("reason_redacted"),
+                    "p_decision_metadata_snapshot": decision.get("metadata_snapshot", {}),
+                },
+            ).execute()
         except Exception as exc:
-            try:
-                self.client.table("service_actions").update(
-                    {"status": "proposed", "decided_at": None}
-                ).eq("service_action_id", service_action_id).execute()
-            except Exception:
-                pass
+            if "no longer pending review" in str(exc):
+                raise PlatformError(
+                    error_code="POLICY_DENIED",
+                    message="Service action is no longer pending review",
+                    component="supabase_store",
+                    retryable=False,
+                    details={"service_action_id": service_action_id},
+                ) from exc
             raise PlatformError(
                 error_code="RUNTIME_ERROR",
                 message="Service action decision could not be recorded",
@@ -261,7 +259,11 @@ class SupabasePlatformStore(MetadataLookup):
                 trace_id=str(audit_event.get("trace_id") or ""),
                 details={"service_action_id": service_action_id},
             ) from exc
-        return audit_event_id, decision_id
+
+        if response.data:
+            row = response.data[0]
+            return str(row["audit_event_id"]), str(row["service_action_decision_id"])
+        return str(audit_event_id), str(decision_id)
 
     def insert_feedback_event(self, row: dict[str, Any]) -> str:
         feedback_event_id = row.get("feedback_event_id") or f"feedback_{uuid4().hex}"

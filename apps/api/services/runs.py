@@ -393,6 +393,19 @@ class _ScopedRuntimeResource:
 
         def checked_call(*args: object, **kwargs: object) -> Any:
             self._scope._ensure_active(self._deps)
-            return attr(*args, **kwargs)
+            result = attr(*args, **kwargs)
+            if isawaitable(result):
+                return self._checked_awaitable(result)
+            return result
 
         return checked_call
+
+    async def _checked_awaitable(self, awaitable: Any) -> Any:
+        try:
+            self._scope._ensure_active(self._deps)
+        except Exception:
+            close = getattr(awaitable, "close", None)
+            if callable(close):
+                close()
+            raise
+        return await awaitable

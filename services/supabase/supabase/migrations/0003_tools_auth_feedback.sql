@@ -255,3 +255,88 @@ create index if not exists idx_feedback_events_eval_candidate
 
 create index if not exists idx_support_kb_documents_enabled
   on support_kb_documents (enabled, created_at);
+
+create or replace function decide_service_action_transaction(
+  p_service_action_id text,
+  p_new_status text,
+  p_audit_event_id text,
+  p_audit_event jsonb,
+  p_decision_id text,
+  p_reviewer_actor_id text,
+  p_decision text,
+  p_reason_redacted text,
+  p_decision_metadata_snapshot jsonb
+)
+returns table(audit_event_id text, service_action_decision_id text)
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  update service_actions
+     set status = p_new_status,
+         decided_at = now()
+   where service_action_id = p_service_action_id
+     and status = 'proposed';
+
+  if not found then
+    raise exception 'service action % is no longer pending review', p_service_action_id
+      using errcode = 'P0001';
+  end if;
+
+  insert into audit_events (
+    audit_event_id,
+    event_type,
+    prototype_name,
+    prototype_namespace,
+    prototype_version_id,
+    prototype_run_id,
+    actor_id,
+    trace_id,
+    environment,
+    status,
+    error_code,
+    metadata_snapshot
+  ) values (
+    p_audit_event_id,
+    p_audit_event->>'event_type',
+    p_audit_event->>'prototype_name',
+    p_audit_event->>'prototype_namespace',
+    p_audit_event->>'prototype_version_id',
+    p_audit_event->>'prototype_run_id',
+    p_audit_event->>'actor_id',
+    p_audit_event->>'trace_id',
+    coalesce(p_audit_event->>'environment', 'dev'),
+    p_audit_event->>'status',
+    p_audit_event->>'error_code',
+    coalesce(p_audit_event->'metadata_snapshot', '{}'::jsonb)
+  );
+
+  insert into service_action_decisions (
+    service_action_decision_id,
+    service_action_id,
+    reviewer_actor_id,
+    decision,
+    reason_redacted,
+    metadata_snapshot,
+    audit_event_id
+  ) values (
+    p_decision_id,
+    p_service_action_id,
+    p_reviewer_actor_id,
+    p_decision,
+    p_reason_redacted,
+    coalesce(p_decision_metadata_snapshot, '{}'::jsonb),
+    p_audit_event_id
+  );
+
+  return query select p_audit_event_id, p_decision_id;
+end;
+$$;
+
+revoke all on function decide_service_action_transaction(
+  text, text, text, jsonb, text, text, text, text, jsonb
+) from public;
+grant execute on function decide_service_action_transaction(
+  text, text, text, jsonb, text, text, text, text, jsonb
+) to service_role;

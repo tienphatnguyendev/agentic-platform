@@ -480,3 +480,37 @@ def test_execute_message_deactivates_runtime_for_background_tasks(
     assert isinstance(observed, dict)
     assert observed["error_code"] == "CONFIGURATION_ERROR"
     assert observed["prototype_run_id"] == "run_123"
+
+
+def test_execute_message_deactivates_precreated_connector_coroutines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    background: dict[str, object] = {}
+
+    async def fake_entrypoint(message: str, deps) -> str:
+        async with get_database("support-kb", ctx=deps) as db:
+            background["search"] = db.vector_search("refund", limit=1)
+        return "done"
+
+    async def run_scenario() -> dict[str, object]:
+        result = await service.execute_message("run_123", "Need help")
+        search = background["search"]
+        try:
+            await search  # type: ignore[misc]
+        except PlatformError as exc:
+            background["error_code"] = exc.error_code
+            background["prototype_run_id"] = exc.prototype_run_id
+        else:
+            background["error_code"] = "NO_ERROR"
+        return result
+
+    monkeypatch.setattr("apps.api.services.runs.load_runtime_entrypoint", lambda root: fake_entrypoint)
+    store = MessageStore()
+    service = RunService(store=store, prototypes_root=Path("prototypes"))  # type: ignore[arg-type]
+
+    result = asyncio.run(run_scenario())
+
+    assert result["status"] == "succeeded"
+    assert background["error_code"] == "CONFIGURATION_ERROR"
+    assert background["prototype_run_id"] == "run_123"
+    assert [call["tool_call_id"] for call in store.tool_calls] == ["tool_call_123"]

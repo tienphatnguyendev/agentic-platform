@@ -6,6 +6,7 @@ import pytest
 import apps.api.main as api_main
 from apps.api.services.actions import ActionDecisionService
 from apps.api.services.feedback import FeedbackService
+from apps.api.storage.supabase_store import SupabasePlatformStore
 from platform_sdk.errors import PlatformError
 
 
@@ -236,6 +237,93 @@ class ServiceStore:
         self.eval_metadata = metadata_snapshot
 
 
+class _DecisionResult:
+    def __init__(self, data: list[dict[str, object]] | None = None) -> None:
+        self.data = data or []
+
+    def execute(self) -> "_DecisionResult":
+        return self
+
+
+class _DecisionTable:
+    def __init__(self, client: "_PartialDecisionClient", table_name: str) -> None:
+        self.client = client
+        self.table_name = table_name
+        self.mode = "select"
+        self.payload: dict[str, object] = {}
+        self.filters: list[tuple[str, object]] = []
+
+    def update(self, payload: dict[str, object]) -> "_DecisionTable":
+        self.mode = "update"
+        self.payload = payload
+        return self
+
+    def insert(self, payload: dict[str, object]) -> "_DecisionTable":
+        self.mode = "insert"
+        self.payload = payload
+        return self
+
+    def eq(self, column: str, value: object) -> "_DecisionTable":
+        self.filters.append((column, value))
+        return self
+
+    def execute(self) -> _DecisionResult:
+        if self.table_name == "service_actions" and self.mode == "update":
+            service_action_id = _filter_value(self.filters, "service_action_id")
+            status_filter = _filter_value(self.filters, "status")
+            if service_action_id != self.client.service_action["service_action_id"]:
+                return _DecisionResult()
+            if status_filter is not None and status_filter != self.client.service_action["status"]:
+                return _DecisionResult()
+            self.client.service_action.update(self.payload)
+            return _DecisionResult([dict(self.client.service_action)])
+        if self.table_name == "audit_events" and self.mode == "insert":
+            self.client.audit_events.append(dict(self.payload))
+            return _DecisionResult([dict(self.payload)])
+        if self.table_name == "service_action_decisions" and self.mode == "insert":
+            if self.client.fail_decision:
+                raise RuntimeError("decision insert failed")
+            self.client.decisions.append(dict(self.payload))
+            return _DecisionResult([dict(self.payload)])
+        raise AssertionError(f"unexpected {self.table_name} {self.mode}")
+
+
+class _PartialDecisionClient:
+    def __init__(self) -> None:
+        self.fail_decision = True
+        self.service_action: dict[str, object] = {
+            "service_action_id": "service_action_123",
+            "status": "proposed",
+            "decided_at": None,
+        }
+        self.audit_events: list[dict[str, object]] = []
+        self.decisions: list[dict[str, object]] = []
+
+    def table(self, table_name: str) -> _DecisionTable:
+        return _DecisionTable(self, table_name)
+
+    def rpc(self, function_name: str, params: dict[str, object]) -> _DecisionResult:
+        assert function_name == "decide_service_action_transaction"
+        assert params["p_service_action_id"] == "service_action_123"
+        if self.fail_decision:
+            raise RuntimeError("decision insert failed")
+        return _DecisionResult(
+            [
+                {
+                    "audit_event_id": params["p_audit_event_id"],
+                    "service_action_decision_id": params["p_decision_id"],
+                }
+            ]
+        )
+
+
+def _filter_value(filters: list[tuple[str, object]], column: str) -> object | None:
+    for candidate_column, value in filters:
+        if candidate_column == column:
+            return value
+    return None
+
+
 def test_action_decision_service_redacts_reason_and_updates_status() -> None:
     store = ServiceStore()
     service = ActionDecisionService(store)  # type: ignore[arg-type]
@@ -247,6 +335,42 @@ def test_action_decision_service_redacts_reason_and_updates_status() -> None:
     assert store.decisions[0]["service_action_id"] == "service_action_123"
     assert store.decisions[0]["reason_redacted"] == "contains [REDACTED]"
     assert store.audit_events[0]["event_type"] == "service_action.decided"
+
+
+def test_supabase_store_decision_failure_leaves_no_false_audit_evidence() -> None:
+    client = _PartialDecisionClient()
+    store = SupabasePlatformStore(client)  # type: ignore[arg-type]
+
+    with pytest.raises(PlatformError) as exc:
+        store.decide_service_action(
+            "service_action_123",
+            "confirmed_local_only",
+            {
+                "event_type": "service_action.decided",
+                "prototype_name": "support_agent",
+                "prototype_namespace": "support.local.support_agent",
+                "prototype_version_id": "version_123",
+                "prototype_run_id": "run_123",
+                "actor_id": "local_reviewer",
+                "trace_id": "trace_123",
+                "environment": "dev",
+                "status": "succeeded",
+                "metadata_snapshot": {"service_action_id": "service_action_123"},
+            },
+            {
+                "service_action_id": "service_action_123",
+                "reviewer_actor_id": "local_reviewer",
+                "decision": "confirm_local_only",
+                "reason_redacted": "safe",
+                "metadata_snapshot": {"schema_version": "1"},
+            },
+        )
+
+    assert exc.value.error_code == "RUNTIME_ERROR"
+    assert client.service_action["status"] == "proposed"
+    assert client.service_action["decided_at"] is None
+    assert client.audit_events == []
+    assert client.decisions == []
 
 
 def test_feedback_service_records_and_marks_eval_candidate() -> None:
