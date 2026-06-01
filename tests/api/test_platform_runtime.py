@@ -180,6 +180,8 @@ def test_support_kb_search_records_tool_call() -> None:
     assert output["results"][0]["body"] == "Refunds are available within 30 days for token [REDACTED]"
     assert output["results"][0]["metadata"]["authorization"] == "[REDACTED]"
     assert output["results"][0]["metadata"]["notes"] == ["password [REDACTED]"]
+    assert store.audit_events[-1]["event_type"] == "connector.tool_call.succeeded"
+    assert store.audit_events[-1]["metadata_snapshot"]["tool_call_id"] == "tool_call_1"
 
 
 def test_jira_create_issue_records_proposed_action() -> None:

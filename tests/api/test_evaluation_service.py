@@ -29,6 +29,7 @@ class FakeStore:
         self.items: list[dict[str, Any]] = []
         self.scores: list[dict[str, Any]] = []
         self.audit_events: list[dict[str, Any]] = []
+        self.eval_candidates: list[dict[str, Any]] = []
 
     def active_prototype(self, name: str) -> dict[str, Any] | None:
         assert name == "support_agent"
@@ -61,6 +62,10 @@ class FakeStore:
         audit_event_id = f"audit_{len(self.audit_events) + 1}"
         self.audit_events.append({"audit_event_id": audit_event_id, **event})
         return audit_event_id
+
+    def eval_candidate_feedback(self, prototype_name: str) -> list[dict[str, Any]]:
+        assert prototype_name == "support_agent"
+        return self.eval_candidates
 
 
 class FakeRunService:
@@ -231,6 +236,86 @@ def test_evaluation_service_persists_mlflow_scores() -> None:
     assert [score["scorer_name"] for score in store.scores] == ["correctness", "platform_contract"]
     assert store.scores[0]["scorer_kind"] == "mlflow_builtin"
     assert store.scores[0]["score_value"] == 0.9
+
+
+def test_evaluation_service_records_expected_create_run_auth_failure() -> None:
+    class AuthFailingRunService(FakeRunService):
+        def create_run(
+            self,
+            prototype_name: str,
+            actor_id: str,
+            session_id: str | None,
+            prototype_version_id: str | None,
+        ) -> dict[str, Any]:
+            raise PlatformError(
+                error_code="AUTH_DENIED",
+                message="Actor is unknown",
+                component="runs",
+                retryable=False,
+                details={"actor_id": actor_id},
+            )
+
+    store = FakeStore()
+    service = EvaluationService(
+        store=store,
+        run_service=AuthFailingRunService(),
+        mlflow_adapter=FakeMlflowAdapter(),
+        prototypes_root=Path("prototypes"),
+    )
+
+    result = asyncio.run(
+        service.run_evaluation(
+            prototype_name="support_agent",
+            actor_id="local_builder",
+            case_ids=["support_agent_case_003"],
+            include_eval_candidates=False,
+            judge_mode=JudgeMode.DISABLED,
+        )
+    )
+
+    assert result["status"] == "passed"
+    assert store.items[0]["case_id"] == "support_agent_case_003"
+    assert store.items[0]["prototype_run_id"] is None
+    assert store.items[0]["output_snapshot"]["error_code"] == "AUTH_DENIED"
+    assert store.scores[0]["passed"] is True
+
+
+def test_evaluation_service_includes_feedback_eval_candidates() -> None:
+    store = FakeStore()
+    store.eval_candidates.append(
+        {
+            "feedback_event_id": "feedback_123",
+            "prototype_run_id": "run_original",
+            "actor_id": "local_builder",
+            "input_redacted": "Please re-check the refund policy.",
+            "comment_redacted": "Expected a clearer refund answer.",
+            "rating": "thumbs_down",
+        }
+    )
+    run_service = FakeRunService()
+    service = EvaluationService(
+        store=store,
+        run_service=run_service,
+        mlflow_adapter=FakeMlflowAdapter(),
+        prototypes_root=Path("prototypes"),
+    )
+
+    result = asyncio.run(
+        service.run_evaluation(
+            prototype_name="support_agent",
+            actor_id="local_builder",
+            case_ids=["feedback_candidate_feedback_123"],
+            include_eval_candidates=True,
+            judge_mode=JudgeMode.DISABLED,
+        )
+    )
+
+    assert result["case_count"] == 1
+    assert run_service.created_runs[0]["actor_id"] == "local_builder"
+    assert store.items[0]["case_id"] == "feedback_candidate_feedback_123"
+    assert store.items[0]["expectations_snapshot"]["source_prototype_run_id"] == "run_original"
+    assert store.evaluation_runs[-1]["summary_snapshot"]["include_eval_candidates"] is True
+    assert store.evaluation_runs[-1]["summary_snapshot"]["candidate_case_count"] == 1
 
 
 def test_evaluation_service_finalizes_run_when_mlflow_fails() -> None:

@@ -152,10 +152,32 @@ class MlflowEvalAdapter:
         mlflow.set_experiment(self.experiment_name)
         scorer_names, reason_codes = self._scorers_for_mode(cases, judge_mode)
         scorers = self._resolve_scorers(mlflow, scorer_names)
-        records = [case.mlflow_record() for case in cases]
+        records = []
+        records_by_case_id: dict[str, dict[str, Any]] = {}
+        for case in cases:
+            record = case.mlflow_record()
+            record = {
+                **record,
+                "inputs": {**record["inputs"], "_case_id": case.case_id},
+            }
+            records.append(record)
+            records_by_case_id[case.case_id] = record
+
+        def predict_from_inputs(**inputs: Any) -> dict[str, Any]:
+            case_id = str(inputs.get("_case_id", ""))
+            record = records_by_case_id.get(case_id)
+            if record is None:
+                raise PlatformError(
+                    error_code="EVALUATION_RESULT_INVALID",
+                    message="MLflow evaluation requested an unknown case",
+                    component="mlflow_eval",
+                    retryable=False,
+                    details={"case_id": case_id},
+                )
+            return predict_fn(record)
 
         try:
-            evaluation = mlflow.genai.evaluate(data=records, predict_fn=predict_fn, scorers=scorers)
+            evaluation = mlflow.genai.evaluate(data=records, predict_fn=predict_from_inputs, scorers=scorers)
         except Exception as exc:
             raise PlatformError(
                 error_code="MLFLOW_EVALUATION_ERROR",

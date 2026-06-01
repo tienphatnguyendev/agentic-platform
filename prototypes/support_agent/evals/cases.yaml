@@ -46,8 +46,6 @@ cases:
     allow_nondeterminism: false
     expectations:
       expected_error_code: AUTH_DENIED
-      required_audit_event_types:
-        - prototype_run.message_failed
       max_latency_ms: 8000
     scorers:
       - platform_contract

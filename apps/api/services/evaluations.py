@@ -38,7 +38,16 @@ class EvaluationService:
     ) -> dict[str, Any]:
         prototype = self._active_prototype(prototype_name)
         version = self._active_version(prototype)
-        cases = filter_eval_cases(load_eval_cases(self.prototypes_root / prototype_name), case_ids)
+        yaml_cases = load_eval_cases(self.prototypes_root / prototype_name)
+        candidate_cases = self._candidate_cases(prototype_name) if include_eval_candidates else []
+        cases = filter_eval_cases([*yaml_cases, *candidate_cases], case_ids)
+        candidate_case_ids = {case.case_id for case in candidate_cases}
+        selected_candidate_case_count = sum(1 for case in cases if case.case_id in candidate_case_ids)
+        summary_snapshot = {
+            "schema_version": "1",
+            "include_eval_candidates": include_eval_candidates,
+            "candidate_case_count": selected_candidate_case_count,
+        }
         evaluation_run_id = self.store.insert_evaluation_run(
             {
                 "prototype_name": prototype["name"],
@@ -48,10 +57,7 @@ class EvaluationService:
                 "environment": prototype.get("environment", "dev"),
                 "status": "running",
                 "case_count": len(cases),
-                "summary_snapshot": {
-                    "schema_version": "1",
-                    "include_eval_candidates": include_eval_candidates,
-                },
+                "summary_snapshot": summary_snapshot,
             }
         )
         self._audit(prototype, version, actor_id, evaluation_run_id, "evaluation.started", "succeeded", None, {})
@@ -142,7 +148,7 @@ class EvaluationService:
                     "mlflow_experiment_id": mlflow_result.mlflow_experiment_id,
                     "mlflow_run_id": mlflow_result.mlflow_run_id,
                     "mlflow_dataset_id": mlflow_result.mlflow_dataset_id,
-                    "summary_snapshot": {"schema_version": "1", "judge_mode": judge_mode.value},
+                    "summary_snapshot": {**summary_snapshot, "judge_mode": judge_mode.value},
                 },
             )
             self._audit(
@@ -198,18 +204,74 @@ class EvaluationService:
                 details={"evaluation_run_id": evaluation_run_id},
             ) from exc
 
+    def _candidate_cases(self, prototype_name: str) -> list[EvalCase]:
+        cases: list[EvalCase] = []
+        for row in self.store.eval_candidate_feedback(prototype_name):
+            feedback_event_id = str(row.get("feedback_event_id", "")).strip()
+            candidate_input = str(row.get("input_redacted", "")).strip()
+            if not feedback_event_id or not candidate_input:
+                continue
+            expectations: dict[str, Any] = {
+                "source_feedback_event_id": feedback_event_id,
+                "source_prototype_run_id": row.get("prototype_run_id"),
+                "feedback_rating": row.get("rating"),
+            }
+            comment = str(row.get("comment_redacted", "")).strip()
+            if comment:
+                expectations["business_guidelines"] = [comment]
+            cases.append(
+                EvalCase(
+                    id=f"feedback_candidate_{feedback_event_id}",
+                    name=f"Feedback candidate {feedback_event_id}",
+                    input=redact_sensitive_text(candidate_input),
+                    case_type="happy_path",
+                    actor_id=str(row.get("actor_id") or "local_builder"),
+                    hard_failure=False,
+                    allow_nondeterminism=True,
+                    expectations=expectations,
+                    scorers=["platform_contract"],
+                )
+            )
+        return cases
+
     async def _run_case(self, prototype_name: str, prototype_version_id: str, case: EvalCase) -> dict[str, Any]:
-        run = self.run_service.create_run(
-            prototype_name=prototype_name,
-            actor_id=case.actor_id,
-            session_id=None,
-            prototype_version_id=prototype_version_id,
-        )
+        try:
+            run = self.run_service.create_run(
+                prototype_name=prototype_name,
+                actor_id=case.actor_id,
+                session_id=None,
+                prototype_version_id=prototype_version_id,
+            )
+        except PlatformError as exc:
+            if case.expectations.get("expected_error_code") == exc.error_code:
+                return self._expected_create_run_error(case, exc)
+            raise
         try:
             await self.run_service.execute_message(run["prototype_run_id"], case.input)
         except PlatformError:
             pass
         return self.run_service.read_run(run["prototype_run_id"])
+
+    def _expected_create_run_error(self, case: EvalCase, exc: PlatformError) -> dict[str, Any]:
+        return {
+            "prototype_run_id": None,
+            "trace_id": None,
+            "status": "failed",
+            "error_code": exc.error_code,
+            "messages": [],
+            "model_calls": [],
+            "tool_calls": [],
+            "service_actions": [],
+            "service_action_decisions": [],
+            "feedback_events": [],
+            "audit_events": [],
+            "audit_event_ids": [],
+            "expected_error": {
+                "case_id": case.case_id,
+                "component": exc.component,
+                "message": redact_sensitive_text(exc.message),
+            },
+        }
 
     def read_evaluation(self, evaluation_run_id: str) -> dict[str, Any]:
         run = self.store.evaluation_run_by_id(evaluation_run_id)

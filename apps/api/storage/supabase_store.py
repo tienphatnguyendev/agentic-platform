@@ -605,6 +605,46 @@ class SupabasePlatformStore(MetadataLookup):
         )
         return response.data or []
 
+    def eval_candidate_feedback(self, prototype_name: str) -> list[dict[str, Any]]:
+        response = (
+            self.client.table("feedback_events")
+            .select(
+                "feedback_event_id,prototype_run_id,prototype_name,prototype_namespace,prototype_version_id,"
+                "actor_id,message_id,rating,comment_redacted,metadata_snapshot,created_at"
+            )
+            .eq("prototype_name", prototype_name)
+            .eq("is_eval_candidate", True)
+            .order("created_at")
+            .execute()
+        )
+        candidates: list[dict[str, Any]] = []
+        for row in response.data or []:
+            input_redacted = self._candidate_input_for_feedback(
+                self.messages_for_run(str(row["prototype_run_id"])),
+                row.get("message_id"),
+            )
+            if input_redacted:
+                candidates.append({**row, "input_redacted": input_redacted})
+        return candidates
+
+    @staticmethod
+    def _candidate_input_for_feedback(messages: list[dict[str, Any]], message_id: object) -> str | None:
+        if isinstance(message_id, str):
+            for index, message in enumerate(messages):
+                if message.get("message_id") != message_id:
+                    continue
+                if message.get("role") == "user":
+                    return str(message.get("content_redacted", "")).strip() or None
+                for previous in reversed(messages[:index]):
+                    if previous.get("role") == "user":
+                        return str(previous.get("content_redacted", "")).strip() or None
+                return None
+
+        for message in reversed(messages):
+            if message.get("role") == "user":
+                return str(message.get("content_redacted", "")).strip() or None
+        return None
+
     def audit_events_for_run(self, run_id: str) -> list[dict[str, Any]]:
         response = (
             self.client.table("audit_events")

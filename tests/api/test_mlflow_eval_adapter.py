@@ -13,9 +13,11 @@ from platform_sdk.errors import PlatformError
 class FakeMlflowGenAI:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.predictions: list[dict[str, Any]] = []
 
     def evaluate(self, *, data: list[dict[str, Any]], predict_fn: object, scorers: list[object]) -> object:
         self.calls.append({"data": data, "predict_fn": predict_fn, "scorers": scorers})
+        self.predictions = [predict_fn(**record["inputs"]) for record in data]
         return type(
             "FakeEvaluation",
             (),
@@ -64,7 +66,9 @@ def test_mlflow_adapter_invokes_genai_evaluate() -> None:
 
     result = adapter.evaluate_cases(
         cases=[_case()],
-        predict_fn=lambda record: {"assistant_message": "Reset your password from settings."},
+        predict_fn=lambda record: {
+            "assistant_message": f"Reset your password from settings for {record['tags']['case_id']}."
+        },
         platform_scores=[
             PlatformScore(
                 scorer_name="platform_contract",
@@ -82,6 +86,9 @@ def test_mlflow_adapter_invokes_genai_evaluate() -> None:
     assert fake_mlflow.tracking_uri == "http://mlflow:5000"
     assert fake_mlflow.experiment_name == "agentic-platform/support_agent"
     assert fake_mlflow.genai.calls[0]["data"][0]["tags"]["case_id"] == "support_agent_case_001"
+    assert fake_mlflow.genai.predictions == [
+        {"assistant_message": "Reset your password from settings for support_agent_case_001."}
+    ]
     assert result.mlflow_run_id == "mlflow_run_123"
     assert result.case_results[0].score_summary["platform_contract"]["passed"] is True
     assert result.case_results[0].score_summary["correctness"]["score_value"] == 1.0
