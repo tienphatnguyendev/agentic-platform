@@ -165,6 +165,10 @@ class EvaluationService:
                 "fail_count": fail_count,
                 "error_count": error_count,
                 "pass_rate": pass_rate,
+                "latency_min_ms": summary["latency_min_ms"],
+                "latency_p50_ms": summary["latency_p50_ms"],
+                "latency_p95_ms": summary["latency_p95_ms"],
+                "latency_max_ms": summary["latency_max_ms"],
                 "mlflow_run_id": mlflow_result.mlflow_run_id,
             }
         except PlatformError as exc:

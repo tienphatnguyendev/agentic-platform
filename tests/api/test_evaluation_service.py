@@ -197,6 +197,10 @@ def test_evaluation_service_runs_cases_through_run_service() -> None:
     assert result["evaluation_run_id"] == "eval_run_123"
     assert result["case_count"] == 2
     assert result["status"] == "passed"
+    assert result["latency_min_ms"] == store.evaluation_runs[-1]["latency_min_ms"]
+    assert result["latency_p50_ms"] == store.evaluation_runs[-1]["latency_p50_ms"]
+    assert result["latency_p95_ms"] == store.evaluation_runs[-1]["latency_p95_ms"]
+    assert result["latency_max_ms"] == store.evaluation_runs[-1]["latency_max_ms"]
     assert len(run_service.created_runs) == 2
     assert store.evaluation_runs[-1]["pass_count"] == 2
     assert store.items[0]["prototype_run_id"] == "run_1"
