@@ -1,250 +1,131 @@
 from __future__ import annotations
 
 import os
+from typing import Any
 
 import httpx
 import streamlit as st
 
 
-PLATFORM_API_URL = os.getenv("PLATFORM_API_URL", "http://api:8000").rstrip("/")
+API_URL = os.getenv("PLATFORM_API_URL", "http://api:8000")
 LOCAL_USERS = ["local_builder", "local_reviewer", "local_readonly"]
 
 
-def api_get(path: str) -> dict[str, object] | None:
+def api_get(path: str, **params: object) -> dict[str, Any]:
+    response = httpx.get(
+        f"{API_URL}{path}",
+        params={key: value for key, value in params.items() if value is not None},
+        timeout=10.0,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
+    response = httpx.post(f"{API_URL}{path}", json=payload, timeout=60.0)
+    response.raise_for_status()
+    return response.json()
+
+
+def prototypes() -> list[dict[str, Any]]:
     try:
-        response = httpx.get(f"{PLATFORM_API_URL}{path}", timeout=10.0)
-        response.raise_for_status()
-        return response.json()
+        return api_get("/prototypes").get("prototypes", [])
     except Exception as exc:
-        st.error(f"GET {path} failed: {exc}")
-        return None
-
-
-def api_post(path: str, payload: dict[str, object]) -> dict[str, object] | None:
-    try:
-        response = httpx.post(f"{PLATFORM_API_URL}{path}", json=payload, timeout=60.0)
-        response.raise_for_status()
-        return response.json()
-    except Exception as exc:
-        st.error(f"POST {path} failed: {exc}")
-        return None
-
-
-def refresh_run() -> dict[str, object] | None:
-    run_id = st.session_state.get("run_id")
-    if not run_id:
-        return None
-    run = api_get(f"/runs/{run_id}")
-    if run is not None:
-        st.session_state["run"] = run
-    return run
-
-
-def current_messages(run: dict[str, object] | None) -> list[dict[str, object]]:
-    if not run:
+        st.warning(f"Prototype listing unavailable: {exc}")
         return []
-    messages = run.get("messages", [])
-    if isinstance(messages, list):
-        return [message for message in messages if isinstance(message, dict)]
-    return []
 
 
-def assistant_messages(run: dict[str, object] | None) -> list[dict[str, object]]:
-    return [message for message in current_messages(run) if message.get("role") == "assistant"]
+def selected_prototype(prototype_rows: list[dict[str, Any]]) -> str | None:
+    names = [row["name"] for row in prototype_rows]
+    if not names:
+        st.warning("No registered prototypes found. Register support_agent first.")
+        return None
+    return st.selectbox("Prototype", names)
 
 
-def message_label(message: dict[str, object]) -> str:
-    message_id = str(message.get("message_id", "message"))
-    content = str(message.get("content_redacted", ""))
-    return f"{message_id}: {content[:80]}"
+st.set_page_config(page_title="Platform Engineer Console", layout="wide")
+st.title("Platform Engineer Console")
 
+try:
+    health = api_get("/health")
+except Exception as exc:
+    health = {"status": "unavailable", "detail": str(exc)}
 
-def render_chat(run: dict[str, object] | None) -> None:
-    for message in current_messages(run):
-        role = str(message.get("role", "assistant"))
-        content = str(message.get("content_redacted", ""))
-        with st.chat_message(role):
-            st.write(content)
-            if message.get("message_id"):
-                st.caption(str(message["message_id"]))
+st.caption(f"Platform API: {health}")
+prototype_rows = prototypes()
+prototype_name = selected_prototype(prototype_rows)
+actor_id = st.sidebar.selectbox("Local user", LOCAL_USERS)
 
+chat_tab, runs_tab, evaluations_tab, dashboard_tab, evidence_tab = st.tabs(
+    ["Chat", "Runs", "Evaluations", "Dashboard", "Evidence"]
+)
 
-def render_tool_calls(run: dict[str, object] | None) -> None:
-    if not run:
-        return
-    tool_calls = run.get("tool_calls", [])
-    if isinstance(tool_calls, list) and tool_calls:
-        with st.expander("Tool calls JSON", expanded=False):
-            st.json(tool_calls)
+with chat_tab:
+    st.subheader("Chat")
+    if prototype_name:
+        message = st.chat_input("Send a governed test message")
+        if message:
+            run = api_post("/runs", {"prototype_name": prototype_name, "actor_id": actor_id})
+            response = api_post(f"/runs/{run['prototype_run_id']}/messages", {"message": message})
+            read_model = api_get(f"/runs/{run['prototype_run_id']}")
+            st.write(response.get("assistant_message", ""))
+            st.json(read_model)
 
+with runs_tab:
+    st.subheader("Runs")
+    if prototype_name:
+        limit = st.slider("Run rows", min_value=5, max_value=50, value=25, step=5)
+        rows = api_get("/dashboard/runs", prototype_name=prototype_name, limit=limit).get("runs", [])
+        st.dataframe(rows, use_container_width=True)
 
-def render_service_actions(run: dict[str, object] | None, reviewer_actor_id: str) -> None:
-    if not run:
-        return
-    actions = run.get("service_actions", [])
-    if not isinstance(actions, list) or not actions:
-        return
-
-    st.subheader("Proposed Actions")
-    for action in actions:
-        if not isinstance(action, dict):
-            continue
-        action_id = str(action.get("service_action_id", ""))
-        status = str(action.get("status", "unknown"))
-        with st.expander(f"{action_id or 'service action'} ({status})", expanded=status == "proposed"):
-            st.json(action)
-            reason = st.text_input("Decision reason", key=f"reason:{action_id}")
-            col_confirm, col_reject = st.columns(2)
-            if col_confirm.button("confirm_local_only", key=f"confirm:{action_id}", disabled=status != "proposed"):
-                api_post(
-                    f"/service-actions/{action_id}/decisions",
-                    {
-                        "reviewer_actor_id": reviewer_actor_id,
-                        "decision": "confirm_local_only",
-                        "reason": reason or None,
-                    },
-                )
-                refresh_run()
-                st.rerun()
-            if col_reject.button("reject", key=f"reject:{action_id}", disabled=status != "proposed"):
-                api_post(
-                    f"/service-actions/{action_id}/decisions",
-                    {
-                        "reviewer_actor_id": reviewer_actor_id,
-                        "decision": "reject",
-                        "reason": reason or None,
-                    },
-                )
-                refresh_run()
-                st.rerun()
-
-
-def render_feedback(run: dict[str, object] | None, actor_id: str) -> None:
-    if not run:
-        return
-
-    messages = assistant_messages(run)
-    st.subheader("Feedback")
-    selected_message_id = None
-    if messages:
-        labels = [message_label(message) for message in messages]
-        selected_label = st.selectbox("Assistant message", labels)
-        selected_message = messages[labels.index(selected_label)]
-        selected_message_id = str(selected_message.get("message_id"))
-    else:
-        st.caption("No assistant messages yet.")
-
-    rating = st.selectbox("Rating", ["thumbs_up", "thumbs_down", "neutral"])
-    comment = st.text_area("Comment")
-    mark_now = st.checkbox("Mark as eval candidate")
-    if st.button("Record feedback", disabled=not selected_message_id):
-        result = api_post(
-            f"/runs/{run['prototype_run_id']}/feedback",
-            {
-                "actor_id": actor_id,
-                "message_id": selected_message_id,
-                "rating": rating,
-                "comment": comment or None,
-                "is_eval_candidate": mark_now,
-            },
+with evaluations_tab:
+    st.subheader("Evaluations")
+    if prototype_name:
+        judge_mode = st.segmented_control("Judge mode", ["auto", "disabled", "enabled"], default="auto")
+        include_candidates = st.checkbox("Include eval candidates", value=False)
+        if st.button("Run Evaluation"):
+            result = api_post(
+                f"/evaluations/{prototype_name}/runs",
+                {
+                    "actor_id": actor_id,
+                    "case_ids": None,
+                    "include_eval_candidates": include_candidates,
+                    "judge_mode": judge_mode,
+                },
+            )
+            st.session_state["latest_evaluation_run_id"] = result["evaluation_run_id"]
+            st.json(result)
+        evaluation_run_id = st.text_input(
+            "Evaluation run ID",
+            value=st.session_state.get("latest_evaluation_run_id", ""),
         )
-        if result is not None:
-            st.success(f"Recorded feedback {result.get('feedback_event_id')}")
-            refresh_run()
+        if evaluation_run_id:
+            st.json(api_get(f"/evaluations/{evaluation_run_id}"))
 
-    feedback_events = run.get("feedback_events", [])
-    if isinstance(feedback_events, list) and feedback_events:
-        st.write("Feedback events")
-        st.json(feedback_events)
-        candidate_options = [
-            str(event.get("feedback_event_id"))
-            for event in feedback_events
-            if isinstance(event, dict) and event.get("feedback_event_id")
-        ]
-        if candidate_options:
-            feedback_event_id = st.selectbox("Feedback event", candidate_options)
-            reason = st.text_input("Eval-candidate reason")
-            if st.button("Mark eval candidate"):
-                api_post(
-                    f"/runs/{run['prototype_run_id']}/eval-candidates",
-                    {
-                        "actor_id": actor_id,
-                        "feedback_event_id": feedback_event_id,
-                        "reason": reason or None,
-                    },
-                )
-                refresh_run()
-                st.rerun()
-
-
-st.set_page_config(page_title="Agentic Platform Chat Playground", layout="wide")
-st.title("Agentic Platform Chat Playground")
-st.caption(f"API: {PLATFORM_API_URL}")
-
-health = api_get("/health")
-if health:
-    st.sidebar.success(f"API health: {health.get('status', 'unknown')}")
-
-prototypes_response = api_get("/prototypes") or {}
-prototypes = prototypes_response.get("prototypes", [])
-prototype_names = [
-    str(prototype.get("name"))
-    for prototype in prototypes
-    if isinstance(prototype, dict) and prototype.get("name")
-]
-
-with st.sidebar:
-    st.header("Run")
-    if not prototype_names:
-        st.warning("No prototypes returned by /prototypes.")
-    prototype_name = st.selectbox("Prototype", prototype_names or ["support_agent"])
-    actor_id = st.selectbox("Local user", LOCAL_USERS)
-    reviewer_actor_id = st.selectbox("Action reviewer", LOCAL_USERS, index=1)
-
-    if st.button("Start new run"):
-        created = api_post("/runs", {"prototype_name": prototype_name, "actor_id": actor_id})
-        if created is not None:
-            st.session_state["run_id"] = created.get("prototype_run_id")
-            st.session_state["run"] = created
-            refresh_run()
-            st.rerun()
-
-    run_id = st.text_input("Run ID", value=str(st.session_state.get("run_id", "")))
-    if run_id and run_id != st.session_state.get("run_id"):
-        st.session_state["run_id"] = run_id
-        refresh_run()
-    if st.button("Refresh run", disabled=not st.session_state.get("run_id")):
-        refresh_run()
-        st.rerun()
-
-run = st.session_state.get("run")
-if st.session_state.get("run_id") and not isinstance(run, dict):
-    run = refresh_run()
-if not isinstance(run, dict):
-    run = None
-
-left, right = st.columns([2, 1])
-with left:
-    if run:
-        st.caption(
-            f"Run {run.get('prototype_run_id')} · {run.get('status')} · {run.get('model_alias', 'model unknown')}"
+with dashboard_tab:
+    st.subheader("Dashboard")
+    if prototype_name:
+        summary = api_get("/dashboard/summary", prototype_name=prototype_name)
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Runs", summary["usage"]["run_count"])
+        c2.metric("Failures", summary["usage"]["failed_count"])
+        c3.metric("Auth denials", summary["auth_denials"]["count"])
+        c4.metric("Eval pass rate", summary["evaluations"].get("latest_pass_rate"))
+        st.json(summary)
+        st.dataframe(
+            api_get("/dashboard/errors", prototype_name=prototype_name).get("errors", []),
+            use_container_width=True,
         )
-    render_chat(run)
-    prompt = st.chat_input("Message the selected prototype")
-    if prompt:
-        if not st.session_state.get("run_id"):
-            created = api_post("/runs", {"prototype_name": prototype_name, "actor_id": actor_id})
-            if created is not None:
-                st.session_state["run_id"] = created.get("prototype_run_id")
-        run_id_for_message = st.session_state.get("run_id")
-        if run_id_for_message:
-            api_post(f"/runs/{run_id_for_message}/messages", {"message": prompt})
-            refresh_run()
-            st.rerun()
-        else:
-            st.error("Start a run before sending a message.")
 
-with right:
-    render_tool_calls(run)
-    render_service_actions(run, reviewer_actor_id)
-    render_feedback(run, actor_id)
+with evidence_tab:
+    st.subheader("Evidence")
+    run_id = st.text_input("Prototype run ID")
+    evaluation_run_id = st.text_input("Evaluation run ID for evidence")
+    if run_id:
+        st.json(api_get(f"/runs/{run_id}"))
+    if evaluation_run_id:
+        st.json(api_get(f"/evaluations/{evaluation_run_id}"))
+    st.caption(
+        "Evidence chain: dashboard metric -> evaluation_run -> evaluation_item -> prototype_run -> "
+        "messages/model/tool/action/feedback/audit -> MLflow/LiteLLM references."
+    )
