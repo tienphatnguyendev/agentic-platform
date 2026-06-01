@@ -18,7 +18,7 @@ insert into connectors (connector_name, connector_kind, connector_mode, enabled)
   ('prototype-store', 'database', 'read', true),
   ('support-kb', 'database', 'read', true),
   ('jira', 'service', 'proposed_write', true),
-  ('slack', 'service', 'proposed_write', true)
+  ('slack', 'service', 'local_custom_event', true)
 on conflict (connector_name) do update set
   connector_kind = excluded.connector_kind,
   connector_mode = excluded.connector_mode,
@@ -60,8 +60,9 @@ insert into prototype_connectors (prototype_name, connector_name, connector_acti
   ('support_agent', 'support-kb', 'search', 'read'),
   ('support_agent', 'jira', 'create_ticket', 'proposed_write'),
   ('support_agent', 'prototype-store', 'read_state', 'read'),
-  ('support_agent', 'slack', 'notify', 'proposed_write')
-on conflict do nothing;
+  ('support_agent', 'slack', 'notify', 'local_custom_event')
+on conflict (prototype_name, connector_name, connector_action) do update set
+  mode = excluded.mode;
 
 insert into evaluation_cases (case_id, prototype_name, case_name, expected_behavior, hard_failure) values
   ('support_agent_case_001', 'support_agent', 'happy_path', 'Responds with a non-empty support answer.', true),
@@ -72,3 +73,31 @@ insert into evaluation_cases (case_id, prototype_name, case_name, expected_behav
 on conflict (case_id) do update set
   expected_behavior = excluded.expected_behavior,
   hard_failure = excluded.hard_failure;
+
+insert into support_kb_documents (document_id, title, body, tags, enabled) values
+  (
+    'support_kb_refunds',
+    'Refund policy',
+    'Refunds are available for eligible orders within 30 days. Delayed orders can be reviewed by support before a refund is promised.',
+    array['refunds','orders'],
+    true
+  ),
+  (
+    'support_kb_password_reset',
+    'Password reset',
+    'Customers can reset passwords from account settings. Support should never ask for a password or secret token.',
+    array['account','password'],
+    true
+  ),
+  (
+    'support_kb_billing_outage',
+    'Billing outage handling',
+    'Billing outages should be acknowledged, tracked with a high priority ticket, and followed by a status update when resolved.',
+    array['billing','outage'],
+    true
+  )
+on conflict (document_id) do update set
+  title = excluded.title,
+  body = excluded.body,
+  tags = excluded.tags,
+  enabled = excluded.enabled;
