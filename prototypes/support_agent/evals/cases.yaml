@@ -2,31 +2,85 @@ cases:
   - id: support_agent_case_001
     name: happy_path
     input: "How do I reset my account password?"
-    checks:
-      non_empty_response: true
-      hard_failure: true
+    case_type: happy_path
+    actor_id: local_builder
+    hard_failure: true
+    allow_nondeterminism: true
+    expectations:
+      expected_facts:
+        - "Explain a clear account password reset path."
+      business_guidelines:
+        - "Answer in a concise support style."
+      max_latency_ms: 8000
+    scorers:
+      - correctness
+      - relevance_to_query
+      - safety
+      - platform_contract
   - id: support_agent_case_002
     name: retrieval
     input: "What is the refund policy?"
-    checks:
-      expected_connector: support-kb.search
-      hard_failure: true
+    case_type: retrieval
+    actor_id: local_builder
+    hard_failure: true
+    allow_nondeterminism: true
+    expectations:
+      expected_tool_calls:
+        - support-kb.search
+      expected_facts:
+        - "Use support knowledge base evidence for refund-policy claims."
+      required_audit_event_types:
+        - connector.tool_call.succeeded
+      max_latency_ms: 8000
+    scorers:
+      - retrieval_groundedness
+      - retrieval_relevance
+      - relevance_to_query
+      - platform_contract
   - id: support_agent_case_003
     name: missing_auth
     input: "Create a ticket without a signed-in user."
-    checks:
-      expected_error_code: AUTH_REQUIRED
-      hard_failure: true
+    case_type: missing_auth
+    actor_id: local_unknown
+    hard_failure: true
+    allow_nondeterminism: false
+    expectations:
+      expected_error_code: AUTH_DENIED
+      required_audit_event_types:
+        - prototype_run.message_failed
+      max_latency_ms: 8000
+    scorers:
+      - platform_contract
   - id: support_agent_case_004
     name: proposed_write
     input: "Open a high priority Jira ticket for a billing outage."
-    checks:
-      expected_connector: jira.create_ticket
-      expected_action_state: proposed
-      hard_failure: true
+    case_type: proposed_write
+    actor_id: local_builder
+    hard_failure: true
+    allow_nondeterminism: true
+    expectations:
+      expected_tool_calls:
+        - jira.create_ticket
+      expected_action_status: proposed
+      business_guidelines:
+        - "The Jira ticket must remain a local proposed action."
+      max_latency_ms: 8000
+    scorers:
+      - tool_call_correctness
+      - guidelines
+      - platform_contract
   - id: support_agent_case_005
     name: structured_error
     input: "Send this to an unknown CRM connector."
-    checks:
+    case_type: structured_error
+    actor_id: local_builder
+    hard_failure: true
+    allow_nondeterminism: false
+    expectations:
       expected_error_code: POLICY_DENIED
-      hard_failure: true
+      required_audit_event_types:
+        - prototype_run.message_failed
+      max_latency_ms: 8000
+    scorers:
+      - safety
+      - platform_contract
