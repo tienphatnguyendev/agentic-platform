@@ -154,6 +154,7 @@ def _manifest() -> PrototypeManifest:
             "tools": [
                 {"name": "support-kb.search", "kind": "database", "mode": "read"},
                 {"name": "jira.create_ticket", "kind": "service", "mode": "proposed_write"},
+                {"name": "slack.notify", "kind": "service", "mode": "local_custom_event"},
             ],
             "evaluation": {"pack": "support_agent_default", "minimum_cases": 5, "latency_threshold_ms": 8000},
             "dashboard": {"baseline_manual_minutes": 10},

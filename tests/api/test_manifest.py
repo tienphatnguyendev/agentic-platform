@@ -13,7 +13,7 @@ class FakeLookup:
     def __init__(self) -> None:
         self.identities = {"local_builder"}
         self.aliases = {"support.fast"}
-        self.connectors = {"support-kb", "jira"}
+        self.connectors = {"support-kb", "jira", "slack"}
 
     def owner_exists(self, actor_id: str) -> bool:
         return actor_id in self.identities
@@ -49,6 +49,9 @@ tools:
   - name: jira.create_ticket
     kind: service
     mode: proposed_write
+  - name: slack.notify
+    kind: service
+    mode: local_custom_event
 evaluation:
   pack: support_agent_default
   minimum_cases: 5
