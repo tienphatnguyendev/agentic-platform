@@ -6,8 +6,9 @@ from typing import Any
 from uuid import uuid4
 
 from apps.api.prototype_loader import load_runtime_entrypoint
+from apps.api.services.platform_runtime import PlatformRuntimeAdapter
 from apps.api.storage.supabase_store import SupabasePlatformStore
-from platform_sdk import PlatformDeps, platform_context
+from platform_sdk import PlatformDeps, platform_context, platform_runtime
 from platform_sdk.errors import PlatformError, redact_sensitive_text
 
 
@@ -119,7 +120,8 @@ class RunService:
 
         try:
             entrypoint = load_runtime_entrypoint(self.prototypes_root / run["prototype_name"])
-            with platform_context(deps):
+            runtime = PlatformRuntimeAdapter(self.store)
+            with platform_context(deps), platform_runtime(runtime):
                 result = entrypoint(message, deps)
                 if isawaitable(result):
                     result = await result
@@ -196,6 +198,10 @@ class RunService:
             "error_code": run["error_code"],
             "messages": self.store.messages_for_run(run_id),
             "model_calls": self.store.model_calls_for_run(run_id),
+            "tool_calls": self.store.tool_calls_for_run(run_id),
+            "service_actions": self.store.service_actions_for_run(run_id),
+            "service_action_decisions": self.store.service_action_decisions_for_run(run_id),
+            "feedback_events": self.store.feedback_events_for_run(run_id),
             "audit_event_ids": [
                 event["audit_event_id"] for event in self.store.audit_events_for_run(run_id)
             ],

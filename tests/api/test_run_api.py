@@ -30,11 +30,49 @@ class MessageStore:
         }
         self.messages: list[dict[str, object]] = []
         self.model_calls: list[dict[str, object]] = []
+        self.tool_calls = [
+            {
+                "tool_call_id": "tool_call_123",
+                "connector_name": "support-kb",
+                "connector_action": "search",
+                "tool_name": "support-kb.search",
+                "status": "succeeded",
+            }
+        ]
+        self.service_actions = [
+            {
+                "service_action_id": "service_action_123",
+                "connector_name": "jira",
+                "connector_action": "create_ticket",
+                "status": "proposed",
+            }
+        ]
+        self.service_action_decisions = []
+        self.feedback_events = [
+            {
+                "feedback_event_id": "feedback_123",
+                "rating": "thumbs_up",
+                "is_eval_candidate": True,
+            }
+        ]
         self.audit_events: list[dict[str, object]] = []
 
     def run_by_id(self, run_id: str):
         assert run_id == "run_123"
         return self.run
+
+    def active_prototype_by_namespace(self, namespace: str):
+        assert namespace == "support.local.support_agent"
+        return {"name": "support_agent", "namespace": namespace}
+
+    def actor_by_id(self, actor_id: str):
+        if actor_id == "local_builder":
+            return {
+                "actor_id": "local_builder",
+                "display_name": "Local Builder",
+                "role": "builder",
+            }
+        return None
 
     def route_for_version(self, version_id: str):
         assert version_id == "version_123"
@@ -76,6 +114,22 @@ class MessageStore:
     def model_calls_for_run(self, run_id: str):
         assert run_id == "run_123"
         return self.model_calls
+
+    def tool_calls_for_run(self, run_id: str):
+        assert run_id == "run_123"
+        return self.tool_calls
+
+    def service_actions_for_run(self, run_id: str):
+        assert run_id == "run_123"
+        return self.service_actions
+
+    def service_action_decisions_for_run(self, run_id: str):
+        assert run_id == "run_123"
+        return self.service_action_decisions
+
+    def feedback_events_for_run(self, run_id: str):
+        assert run_id == "run_123"
+        return self.feedback_events
 
     def audit_events_for_run(self, run_id: str):
         assert run_id == "run_123"
@@ -150,6 +204,31 @@ class FakeRunService:
                     "model_alias": "support.fast",
                 }
             ],
+            "tool_calls": [
+                {
+                    "tool_call_id": "tool_call_123",
+                    "connector_name": "support-kb",
+                    "connector_action": "search",
+                    "tool_name": "support-kb.search",
+                    "status": "succeeded",
+                }
+            ],
+            "service_actions": [
+                {
+                    "service_action_id": "service_action_123",
+                    "connector_name": "jira",
+                    "connector_action": "create_ticket",
+                    "status": "proposed",
+                }
+            ],
+            "service_action_decisions": [],
+            "feedback_events": [
+                {
+                    "feedback_event_id": "feedback_123",
+                    "rating": "thumbs_up",
+                    "is_eval_candidate": True,
+                }
+            ],
             "audit_event_ids": ["audit_123"],
         }
 
@@ -208,7 +287,23 @@ def test_read_run_route() -> None:
     assert body["prototype_run_id"] == "run_123"
     assert body["messages"][1]["content_redacted"] == "Support response"
     assert body["model_calls"][0]["model_call_id"] == "model_call_123"
+    assert body["tool_calls"][0]["tool_call_id"] == "tool_call_123"
+    assert body["service_actions"][0]["service_action_id"] == "service_action_123"
+    assert body["service_action_decisions"] == []
+    assert body["feedback_events"][0]["feedback_event_id"] == "feedback_123"
     assert body["audit_event_ids"] == ["audit_123"]
+
+
+def test_read_run_includes_tools_actions_and_feedback() -> None:
+    store = MessageStore()
+    service = RunService(store=store, prototypes_root=Path("prototypes"))  # type: ignore[arg-type]
+
+    read_model = service.read_run("run_123")
+
+    assert read_model["tool_calls"][0]["tool_call_id"] == "tool_call_123"  # type: ignore[index]
+    assert read_model["service_actions"][0]["service_action_id"] == "service_action_123"  # type: ignore[index]
+    assert read_model["service_action_decisions"] == []
+    assert read_model["feedback_events"][0]["feedback_event_id"] == "feedback_123"  # type: ignore[index]
 
 
 def test_execute_message_rejects_blank_message() -> None:
