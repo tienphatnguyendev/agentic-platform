@@ -20,13 +20,20 @@ def _case(case_type: str, expectations: dict[str, object]) -> EvalCase:
 
 def test_platform_contract_passes_retrieval_case() -> None:
     result = score_platform_contract(
-        _case("retrieval", {"expected_tool_calls": ["support-kb.search"]}),
+        _case(
+            "retrieval",
+            {
+                "expected_tool_calls": ["support-kb.search"],
+                "required_audit_event_types": ["connector.tool_call.succeeded"],
+            },
+        ),
         {
             "status": "succeeded",
             "messages": [{"role": "assistant", "content_redacted": "Refunds are available for 30 days."}],
             "tool_calls": [{"tool_name": "support-kb.search", "status": "succeeded"}],
             "service_actions": [],
             "audit_event_ids": ["audit_123"],
+            "audit_events": [{"audit_event_id": "audit_123", "event_type": "connector.tool_call.succeeded"}],
         },
     )
 
@@ -81,3 +88,20 @@ def test_platform_contract_checks_expected_error_code() -> None:
 
     assert result.passed is False
     assert "EXPECTED_ERROR_CODE_MISMATCH" in result.reason_codes
+
+
+def test_platform_contract_checks_required_audit_event_types() -> None:
+    result = score_platform_contract(
+        _case("retrieval", {"required_audit_event_types": ["connector.tool_call.succeeded"]}),
+        {
+            "status": "succeeded",
+            "messages": [{"role": "assistant", "content_redacted": "Refunds are available."}],
+            "tool_calls": [],
+            "service_actions": [],
+            "audit_event_ids": ["audit_123"],
+            "audit_events": [{"audit_event_id": "audit_123", "event_type": "prototype_run.message_executed"}],
+        },
+    )
+
+    assert result.passed is False
+    assert "REQUIRED_AUDIT_EVENT_MISSING" in result.reason_codes

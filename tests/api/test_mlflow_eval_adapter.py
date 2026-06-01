@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from apps.api.evaluation.cases import EvalCase
 from apps.api.services.evaluation_scoring import PlatformScore
 from apps.api.services.mlflow_eval import JudgeMode, MlflowEvalAdapter
+from platform_sdk.errors import PlatformError
 
 
 class FakeMlflowGenAI:
@@ -81,6 +84,7 @@ def test_mlflow_adapter_invokes_genai_evaluate() -> None:
     assert fake_mlflow.genai.calls[0]["data"][0]["tags"]["case_id"] == "support_agent_case_001"
     assert result.mlflow_run_id == "mlflow_run_123"
     assert result.case_results[0].score_summary["platform_contract"]["passed"] is True
+    assert result.case_results[0].score_summary["correctness"]["score_value"] == 1.0
 
 
 def test_mlflow_adapter_records_judge_unavailable_in_auto_mode() -> None:
@@ -111,3 +115,25 @@ def test_mlflow_adapter_records_judge_unavailable_in_auto_mode() -> None:
 
     assert result.reason_codes == ["JUDGE_MODEL_UNAVAILABLE"]
     assert fake_mlflow.genai.calls[0]["scorers"] == []
+
+
+def test_mlflow_adapter_wraps_platform_score_mismatch() -> None:
+    fake_mlflow = FakeMlflow()
+    adapter = MlflowEvalAdapter(
+        tracking_uri="http://mlflow:5000",
+        experiment_name="agentic-platform/support_agent",
+        mlflow_module=fake_mlflow,
+    )
+
+    with pytest.raises(PlatformError) as exc:
+        adapter.evaluate_cases(
+            cases=[_case()],
+            predict_fn=lambda record: {"assistant_message": "Reset your password from settings."},
+            platform_scores=[],
+            judge_mode=JudgeMode.DISABLED,
+        )
+
+    assert exc.value.error_code == "MLFLOW_EVALUATION_ERROR"
+    assert exc.value.component == "mlflow_eval"
+    assert exc.value.details["case_count"] == 1
+    assert exc.value.details["platform_score_count"] == 0

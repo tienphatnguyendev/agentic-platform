@@ -374,6 +374,16 @@ def test_read_run_includes_tools_actions_and_feedback() -> None:
     assert read_model["service_actions"][0]["service_action_id"] == "service_action_123"  # type: ignore[index]
     assert read_model["service_action_decisions"] == []
     assert read_model["feedback_events"][0]["feedback_event_id"] == "feedback_123"  # type: ignore[index]
+    store.audit_events.append(
+        {
+            "audit_event_id": "audit_123",
+            "event_type": "connector.tool_call.succeeded",
+            "status": "succeeded",
+        }
+    )
+    read_model = service.read_run("run_123")
+    assert read_model["audit_event_ids"] == ["audit_123"]
+    assert read_model["audit_events"][0]["event_type"] == "connector.tool_call.succeeded"  # type: ignore[index]
 
 
 def test_execute_message_rejects_blank_message() -> None:

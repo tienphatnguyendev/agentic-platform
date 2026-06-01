@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from numbers import Real
 from typing import Any, Callable
 
 from apps.api.evaluation.cases import EvalCase
@@ -105,6 +106,31 @@ class MlflowEvalAdapter:
             resolved.append(factory())
         return resolved
 
+    def _metric_score_summary(self, evaluation: Any) -> dict[str, Any]:
+        metrics = getattr(evaluation, "metrics", {}) or {}
+        summary: dict[str, Any] = {}
+        if not isinstance(metrics, dict):
+            return summary
+        for metric_name, metric_value in metrics.items():
+            if isinstance(metric_value, bool) or not isinstance(metric_value, Real):
+                continue
+            scorer_name, _, metric_part = str(metric_name).partition("/")
+            if not scorer_name:
+                continue
+            scorer_summary = summary.setdefault(
+                scorer_name,
+                {
+                    "scorer_kind": "mlflow_builtin",
+                    "metadata_snapshot": {"schema_version": "1", "metrics": {}},
+                },
+            )
+            scorer_summary["metadata_snapshot"]["metrics"][str(metric_name)] = float(metric_value)
+            if metric_part in {"mean", "score", "score_value"} or "score_value" not in scorer_summary:
+                scorer_summary["score_value"] = float(metric_value)
+                if 0 <= float(metric_value) <= 1:
+                    scorer_summary["passed"] = float(metric_value) >= 0.5
+        return summary
+
     def evaluate_cases(
         self,
         *,
@@ -113,6 +139,14 @@ class MlflowEvalAdapter:
         platform_scores: list[PlatformScore],
         judge_mode: JudgeMode,
     ) -> MlflowEvaluationResult:
+        if len(cases) != len(platform_scores):
+            raise PlatformError(
+                error_code="MLFLOW_EVALUATION_ERROR",
+                message="Platform score count does not match evaluation case count",
+                component="mlflow_eval",
+                retryable=False,
+                details={"case_count": len(cases), "platform_score_count": len(platform_scores)},
+            )
         mlflow = self._mlflow()
         mlflow.set_tracking_uri(self.tracking_uri)
         mlflow.set_experiment(self.experiment_name)
@@ -131,12 +165,14 @@ class MlflowEvalAdapter:
             ) from exc
 
         platform_by_case = {case.case_id: score for case, score in zip(cases, platform_scores, strict=True)}
+        mlflow_score_summary = self._metric_score_summary(evaluation)
         case_results = [
             MlflowCaseResult(
                 case_id=case.case_id,
                 mlflow_run_id=getattr(evaluation, "run_id", None),
                 mlflow_trace_id=None,
                 score_summary={
+                    **mlflow_score_summary,
                     "platform_contract": {
                         "score_value": platform_by_case[case.case_id].score_value,
                         "passed": platform_by_case[case.case_id].passed,

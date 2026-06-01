@@ -34,6 +34,10 @@ def _action_statuses(run_read_model: dict[str, Any]) -> set[str]:
     return {str(action.get("status", "")) for action in run_read_model.get("service_actions", [])}
 
 
+def _audit_event_types(run_read_model: dict[str, Any]) -> set[str]:
+    return {str(event.get("event_type", "")) for event in run_read_model.get("audit_events", [])}
+
+
 def score_platform_contract(case: EvalCase, run_read_model: dict[str, Any]) -> PlatformScore:
     reason_codes: list[str] = []
     expectations = case.expectations
@@ -54,8 +58,9 @@ def score_platform_contract(case: EvalCase, run_read_model: dict[str, Any]) -> P
     if expected_action_status is not None and expected_action_status not in _action_statuses(run_read_model):
         reason_codes.append("EXPECTED_ACTION_STATUS_MISSING")
 
-    if expectations.get("required_audit_event_types") and not run_read_model.get("audit_event_ids"):
-        reason_codes.append("AUDIT_EVIDENCE_MISSING")
+    for required_event_type in expectations.get("required_audit_event_types", []):
+        if required_event_type not in _audit_event_types(run_read_model):
+            reason_codes.append("REQUIRED_AUDIT_EVENT_MISSING")
 
     passed = not reason_codes
     return PlatformScore(
@@ -72,5 +77,6 @@ def score_platform_contract(case: EvalCase, run_read_model: dict[str, Any]) -> P
             "error_code": run_read_model.get("error_code"),
             "tool_names": sorted(_tool_names(run_read_model)),
             "action_statuses": sorted(_action_statuses(run_read_model)),
+            "audit_event_types": sorted(_audit_event_types(run_read_model)),
         },
     )
