@@ -316,7 +316,7 @@ class SupabasePlatformStore(MetadataLookup):
         response = (
             self.client.table("service_actions")
             .select(
-                "service_action_id,connector_name,connector_action,tool_call_id,status,action_summary,"
+                "service_action_id,connector_name,connector_action,connector_mode,tool_call_id,status,action_summary,"
                 "payload_snapshot,created_at,decided_at"
             )
             .eq("prototype_run_id", run_id)

@@ -28,10 +28,12 @@ def _deps(**overrides: object) -> PlatformDeps:
 
 
 class FakeStore:
-    def __init__(self) -> None:
+    def __init__(self, *, fail_service_action_insert: bool = False) -> None:
         self.tool_calls: list[dict[str, Any]] = []
         self.service_actions: list[dict[str, Any]] = []
         self.audit_events: list[dict[str, Any]] = []
+        self.feedback_events: list[dict[str, Any]] = []
+        self.fail_service_action_insert = fail_service_action_insert
         self.permissions = {("support_agent", "local_builder", "chat")}
         self.identities = {
             "local_builder": {
@@ -70,9 +72,11 @@ class FakeStore:
             {
                 "document_id": "doc_1",
                 "title": "Refund policy",
-                "body": "Refunds are available within 30 days.",
+                "body": "Refunds are available within 30 days for token sk-nested.",
+                "metadata": {"authorization": "Bearer abc123", "notes": ["password sk-list"]},
             }
         ]
+        self.messages = {("run_123", "message_123")}
 
     def active_prototype_by_namespace(self, namespace: str) -> dict[str, str]:
         return {"name": "support_agent", "namespace": namespace}
@@ -109,14 +113,24 @@ class FakeStore:
         row["output_snapshot"] = output_snapshot
 
     def insert_service_action(self, row: dict[str, Any]) -> str:
+        if self.fail_service_action_insert:
+            raise RuntimeError("database sk-service-action failed")
         service_action_id = f"service_action_{len(self.service_actions) + 1}"
         self.service_actions.append({"service_action_id": service_action_id, **row})
         return service_action_id
+
+    def insert_feedback_event(self, row: dict[str, Any]) -> str:
+        feedback_event_id = f"feedback_{len(self.feedback_events) + 1}"
+        self.feedback_events.append({"feedback_event_id": feedback_event_id, **row})
+        return feedback_event_id
 
     def insert_audit_event(self, row: dict[str, Any]) -> str:
         audit_event_id = f"audit_{len(self.audit_events) + 1}"
         self.audit_events.append({"audit_event_id": audit_event_id, **row})
         return audit_event_id
+
+    def message_belongs_to_run(self, run_id: str, message_id: str) -> bool:
+        return (run_id, message_id) in self.messages
 
     def search_support_kb(self, query: str, limit: int) -> list[dict[str, Any]]:
         return self.kb_rows[:limit]
@@ -146,13 +160,18 @@ def test_support_kb_search_records_tool_call() -> None:
         {
             "document_id": "doc_1",
             "title": "Refund policy",
-            "body": "Refunds are available within 30 days.",
+            "body": "Refunds are available within 30 days for token sk-nested.",
+            "metadata": {"authorization": "Bearer abc123", "notes": ["password sk-list"]},
         }
     ]
     assert store.tool_calls[0]["tool_name"] == "support-kb.search"
     assert store.tool_calls[0]["status"] == "succeeded"
     assert store.tool_calls[0]["input_snapshot"]["query"] == "refund [REDACTED]"
     assert store.tool_calls[0]["input_snapshot"]["limit"] == 5
+    output = store.tool_calls[0]["output_snapshot"]
+    assert output["results"][0]["body"] == "Refunds are available within 30 days for token [REDACTED]"
+    assert output["results"][0]["metadata"]["authorization"] == "[REDACTED]"
+    assert output["results"][0]["metadata"]["notes"] == ["password [REDACTED]"]
 
 
 def test_jira_create_issue_records_proposed_action() -> None:
@@ -168,6 +187,7 @@ def test_jira_create_issue_records_proposed_action() -> None:
     assert result["status"] == "proposed"
     assert result["service_action_id"] == "service_action_1"
     assert store.service_actions[0]["status"] == "proposed"
+    assert store.service_actions[0]["connector_mode"] == "proposed_write"
     assert store.service_actions[0]["payload_snapshot"]["issue"] == "billing outage [REDACTED]"
 
 
@@ -194,3 +214,62 @@ def test_undeclared_connector_fails_closed() -> None:
         runtime.service("crm", _deps())
 
     assert exc.value.error_code == "CONFIGURATION_ERROR"
+
+
+def test_jira_create_issue_marks_tool_call_failed_on_store_error() -> None:
+    async def run() -> None:
+        async with runtime.service("jira", _deps()) as jira:
+            await jira.create_issue("billing outage", "high")
+
+    store = FakeStore(fail_service_action_insert=True)
+    runtime = PlatformRuntimeAdapter(store)
+
+    with pytest.raises(PlatformError) as exc:
+        asyncio.run(run())
+
+    assert exc.value.error_code == "CONNECTOR_ERROR"
+    assert exc.value.prototype_run_id == "run_123"
+    assert exc.value.trace_id == "trace_123"
+    assert store.tool_calls[0]["status"] == "failed"
+    assert store.tool_calls[0]["error_code"] == "CONNECTOR_ERROR"
+    assert store.tool_calls[0]["output_snapshot"]["error"] == "database [REDACTED] failed"
+
+
+def test_declared_tool_mode_mismatch_is_audited() -> None:
+    store = FakeStore()
+    store.declared_tools[("version_123", "jira", "create_ticket")]["tool_mode"] = "read"
+    runtime = PlatformRuntimeAdapter(store)
+
+    with pytest.raises(PlatformError) as exc:
+        runtime.check_declared_tool(_deps(), "jira", "create_ticket", "service", "proposed_write")
+
+    assert exc.value.error_code == "POLICY_DENIED"
+    assert exc.value.audit_event_id == "audit_1"
+    assert store.audit_events[0]["event_type"] == "connector.policy_denied"
+
+
+def test_record_feedback_validates_message_belongs_to_run() -> None:
+    store = FakeStore()
+    runtime = PlatformRuntimeAdapter(store)
+
+    with pytest.raises(PlatformError) as exc:
+        runtime.record_feedback(
+            {"rating": "thumbs_up", "message_id": "foreign_message"},
+            deps=_deps(),
+        )
+
+    assert exc.value.error_code == "POLICY_DENIED"
+    assert exc.value.prototype_run_id == "run_123"
+    assert exc.value.audit_event_id == "audit_1"
+    assert store.feedback_events == []
+
+
+def test_record_feedback_invalid_rating_preserves_run_context() -> None:
+    runtime = PlatformRuntimeAdapter(FakeStore())
+
+    with pytest.raises(PlatformError) as exc:
+        runtime.record_feedback({"rating": "stars"}, deps=_deps())
+
+    assert exc.value.error_code == "CONFIGURATION_ERROR"
+    assert exc.value.prototype_run_id == "run_123"
+    assert exc.value.trace_id == "trace_123"

@@ -9,13 +9,28 @@ from platform_sdk.runtime import PlatformActor
 
 
 MAX_KB_RESULTS = 5
+_SENSITIVE_KEYS = ("secret", "key", "token", "password", "credential", "authorization", "cookie")
+
+
+def _redact_snapshot_value(value: Any, *, key: str | None = None) -> Any:
+    if key and any(marker in key.lower() for marker in _SENSITIVE_KEYS):
+        return "[REDACTED]"
+    if isinstance(value, Mapping):
+        return {
+            item_key: _redact_snapshot_value(item_value, key=str(item_key))
+            for item_key, item_value in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_snapshot_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_snapshot_value(item) for item in value)
+    if isinstance(value, str):
+        return redact_sensitive_text(value)
+    return value
 
 
 def _snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
-    redacted = {
-        key: redact_sensitive_text(value) if isinstance(value, str) else value
-        for key, value in payload.items()
-    }
+    redacted = {key: _redact_snapshot_value(value, key=str(key)) for key, value in payload.items()}
     return {"schema_version": "1", "redaction_status": "redacted", **redacted}
 
 
@@ -119,10 +134,32 @@ class PlatformRuntimeAdapter:
                 message="Feedback rating is not allowed",
                 component="platform_runtime",
                 retryable=False,
+                prototype_namespace=deps.prototype_namespace,
+                prototype_run_id=deps.prototype_run_id,
+                trace_id=deps.trace_id,
                 details={"rating": rating},
             )
+        message_id = feedback.get("message_id")
+        if isinstance(message_id, str) and not self.store.message_belongs_to_run(deps.prototype_run_id, message_id):
+            audit_event_id = self._audit(
+                deps,
+                "feedback.policy_denied",
+                "denied",
+                "POLICY_DENIED",
+                {"message_id": message_id},
+            )
+            raise PlatformError(
+                error_code="POLICY_DENIED",
+                message="Feedback message does not belong to run",
+                component="platform_runtime",
+                retryable=False,
+                prototype_namespace=deps.prototype_namespace,
+                prototype_run_id=deps.prototype_run_id,
+                trace_id=deps.trace_id,
+                audit_event_id=audit_event_id,
+            )
         row = self._base_row(deps) | {
-            "message_id": feedback.get("message_id"),
+            "message_id": message_id,
             "rating": rating,
             "comment_redacted": redact_sensitive_text(str(feedback.get("comment", ""))) or None,
             "is_eval_candidate": bool(feedback.get("is_eval_candidate", False)),
@@ -173,6 +210,20 @@ class PlatformRuntimeAdapter:
                 details={"connector_name": connector_name, "connector_action": connector_action},
             )
         if tool["tool_kind"] != expected_kind or tool["tool_mode"] != expected_mode:
+            audit_event_id = self._audit(
+                deps,
+                "connector.policy_denied",
+                "denied",
+                "POLICY_DENIED",
+                {
+                    "connector_name": connector_name,
+                    "connector_action": connector_action,
+                    "tool_kind": tool["tool_kind"],
+                    "tool_mode": tool["tool_mode"],
+                    "expected_kind": expected_kind,
+                    "expected_mode": expected_mode,
+                },
+            )
             raise PlatformError(
                 error_code="POLICY_DENIED",
                 message="Connector declaration mode does not match requested operation",
@@ -181,6 +232,7 @@ class PlatformRuntimeAdapter:
                 prototype_namespace=deps.prototype_namespace,
                 prototype_run_id=deps.prototype_run_id,
                 trace_id=deps.trace_id,
+                audit_event_id=audit_event_id,
                 details={
                     "connector_name": connector_name,
                     "connector_action": connector_action,
@@ -216,6 +268,40 @@ class PlatformRuntimeAdapter:
     ) -> None:
         self.store.update_tool_call_status(tool_call_id, status, error_code, output_snapshot)
 
+    def fail_tool_call(
+        self,
+        deps: PlatformDeps,
+        tool_call_id: str,
+        connector_name: str,
+        exc: Exception,
+    ) -> PlatformError:
+        try:
+            self.update_tool_call(
+                tool_call_id,
+                "failed",
+                "CONNECTOR_ERROR",
+                _snapshot({"error": str(exc), "connector_name": connector_name}),
+            )
+        except Exception:
+            pass
+        audit_event_id = self._audit(
+            deps,
+            "connector.failed",
+            "failed",
+            "CONNECTOR_ERROR",
+            {"tool_call_id": tool_call_id, "connector_name": connector_name, "error": str(exc)},
+        )
+        return PlatformError(
+            error_code="CONNECTOR_ERROR",
+            message=f"{connector_name} connector failed",
+            component="platform_runtime",
+            retryable=True,
+            prototype_namespace=deps.prototype_namespace,
+            prototype_run_id=deps.prototype_run_id,
+            trace_id=deps.trace_id,
+            audit_event_id=audit_event_id,
+        )
+
     def _prototype(self, deps: PlatformDeps) -> dict[str, Any]:
         prototype = self.store.active_prototype_by_namespace(deps.prototype_namespace)
         if not prototype:
@@ -224,6 +310,9 @@ class PlatformRuntimeAdapter:
                 message="Prototype namespace is unknown",
                 component="platform_runtime",
                 retryable=False,
+                prototype_namespace=deps.prototype_namespace,
+                prototype_run_id=deps.prototype_run_id,
+                trace_id=deps.trace_id,
                 details={"prototype_namespace": deps.prototype_namespace},
             )
         return prototype
@@ -325,30 +414,36 @@ class FakeJiraService:
         payload = _snapshot({"issue": issue, "priority": priority})
         tool_call_id = self.runtime.insert_tool_call(self.deps, tool, payload)
         summary = redact_sensitive_text(f"Create {priority} Jira ticket: {issue}")
-        service_action_id = self.runtime.store.insert_service_action(
-            self.runtime._base_row(self.deps)
-            | {
-                "connector_name": "jira",
-                "connector_action": "create_ticket",
-                "tool_call_id": tool_call_id,
-                "status": "proposed",
-                "action_summary": summary,
-                "payload_snapshot": payload,
-            }
-        )
-        self.runtime.update_tool_call(
-            tool_call_id,
-            "succeeded",
-            None,
-            _snapshot({"service_action_id": service_action_id, "status": "proposed"}),
-        )
-        self.runtime._audit(
-            self.deps,
-            "service_action.proposed",
-            "succeeded",
-            None,
-            {"service_action_id": service_action_id, "connector_name": "jira"},
-        )
+        try:
+            service_action_id = self.runtime.store.insert_service_action(
+                self.runtime._base_row(self.deps)
+                | {
+                    "connector_name": "jira",
+                    "connector_action": "create_ticket",
+                    "connector_mode": "proposed_write",
+                    "tool_call_id": tool_call_id,
+                    "status": "proposed",
+                    "action_summary": summary,
+                    "payload_snapshot": payload,
+                }
+            )
+            self.runtime.update_tool_call(
+                tool_call_id,
+                "succeeded",
+                None,
+                _snapshot({"service_action_id": service_action_id, "status": "proposed"}),
+            )
+            self.runtime._audit(
+                self.deps,
+                "service_action.proposed",
+                "succeeded",
+                None,
+                {"service_action_id": service_action_id, "connector_name": "jira"},
+            )
+        except PlatformError:
+            raise
+        except Exception as exc:
+            raise self.runtime.fail_tool_call(self.deps, tool_call_id, "jira", exc) from exc
         return {
             "service_action_id": service_action_id,
             "status": "proposed",
@@ -376,19 +471,24 @@ class FakeSlackService:
             tool,
             _snapshot({"channel": channel, "message": message}),
         )
-        self.runtime.update_tool_call(
-            tool_call_id,
-            "succeeded",
-            None,
-            _snapshot({"status": "recorded_local_event"}),
-        )
-        audit_event_id = self.runtime._audit(
-            self.deps,
-            "connector.slack.local_event",
-            "succeeded",
-            None,
-            {"tool_call_id": tool_call_id, "channel": channel},
-        )
+        try:
+            self.runtime.update_tool_call(
+                tool_call_id,
+                "succeeded",
+                None,
+                _snapshot({"status": "recorded_local_event"}),
+            )
+            audit_event_id = self.runtime._audit(
+                self.deps,
+                "connector.slack.local_event",
+                "succeeded",
+                None,
+                {"tool_call_id": tool_call_id, "channel": channel},
+            )
+        except PlatformError:
+            raise
+        except Exception as exc:
+            raise self.runtime.fail_tool_call(self.deps, tool_call_id, "slack", exc) from exc
         return {
             "tool_call_id": tool_call_id,
             "status": "recorded_local_event",
