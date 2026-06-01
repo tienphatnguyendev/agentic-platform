@@ -31,6 +31,12 @@ Relevant MLflow capabilities:
 - Built-in scorers cover correctness, relevance, safety, retrieval groundedness, retrieval relevance, retrieval sufficiency, tool-call correctness, tool-call efficiency, guideline adherence, and conversation-level checks.
 - MLflow PydanticAI autologging can capture nested agent, model, and tool traces from the starter prototype runtime.
 
+Additional boundary checks from the broader platform research:
+
+- Supabase local development, migrations, seeding, RLS, and optional `pgvector` support fit the platform direction, but Milestone 4 does not introduce vector infrastructure. It evaluates the `support-kb.search` contract produced by Milestone 3, whether that connector is backed by lexical seeded rows or later pgvector retrieval.
+- LiteLLM's proxy, separate Postgres metadata store, model aliases, virtual keys, budgets, Prometheus metrics, Admin UI, and MLflow observability integration fit the existing platform boundary. Milestone 4 stores only LiteLLM references in Supabase.
+- The current local compose MLflow service uses a SQLite backend, which is sufficient for local MLflow Evaluation Datasets because MLflow requires a SQL backend rather than a FileStore-only tracking setup.
+
 Sources:
 
 - MLflow GenAI evaluation overview: https://www.mlflow.org/docs/latest/genai/eval-monitor
@@ -59,6 +65,7 @@ Out of scope:
 - Production SSO or external team identity.
 - Real Jira or Slack writes.
 - A business-facing analytics portal.
+- Introducing pgvector or changing the `support-kb` retrieval backend.
 - Full automated prompt optimization.
 - Multi-prototype marketplace dashboards.
 - Large-scale eval scheduling or background workers.
@@ -128,6 +135,7 @@ Milestone 4 adds four bounded pieces:
    - Sets tracking URI and experiment naming.
    - Routes judge-model calls through LiteLLM-owned local credentials.
    - Enables PydanticAI autologging when available.
+   - Enables LiteLLM MLflow autologging or callbacks when the local gateway is configured for them.
    - Converts YAML cases and promoted feedback candidates into MLflow-compatible records.
    - Runs `mlflow.genai.evaluate(...)`.
    - Extracts MLflow eval run IDs, trace IDs, score names, score values, rationales, and artifact links for Supabase references.
@@ -262,6 +270,8 @@ Recommended defaults by case:
 The design allows LLM-judge scorers to be disabled in a no-model or low-cost local mode. Deterministic platform checks still run and still produce a valid Supabase summary, with MLflow evidence noting that judge scorers were skipped.
 
 Every eval run invokes the MLflow evaluation adapter. When judge scorers are disabled or unavailable, the adapter records the deterministic platform scorer outputs and trace-backed evidence so the run still has MLflow evidence and Supabase summary state.
+
+Retrieval quality should be scored against the evidence the current connector can produce. Milestone 4 requires the retrieval case to prove the `support-kb.search` call, redacted result snapshot, and grounded answer behavior. It does not require pgvector ranking or embedding quality until the retrieval backend itself is upgraded.
 
 ## Business Feedback To Eval Dataset
 
@@ -653,6 +663,7 @@ Milestone 4 is complete when:
 ## Deferred
 
 - Persisting every promoted candidate into a versioned MLflow Evaluation Dataset as the default path.
+- pgvector-backed retrieval quality tests for `support-kb`.
 - Background eval workers and scheduled regression runs.
 - Prompt optimization workflows.
 - Production UAT gates.
