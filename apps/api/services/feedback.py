@@ -20,7 +20,21 @@ class FeedbackService:
         is_eval_candidate: bool,
     ) -> dict[str, object]:
         run = self._run(run_id)
-        self._ensure_feedback_actor(run, actor_id)
+        if actor_id != run["actor_id"]:
+            raise PlatformError(
+                error_code="AUTH_DENIED",
+                message="Only the run actor can create feedback events",
+                component="feedback",
+                retryable=False,
+                prototype_namespace=run.get("prototype_namespace"),
+                prototype_run_id=run.get("prototype_run_id"),
+                trace_id=run.get("trace_id"),
+                details={
+                    "prototype_run_id": run.get("prototype_run_id"),
+                    "actor_id": actor_id,
+                    "run_actor_id": run.get("actor_id"),
+                },
+            )
         if message_id and not self.store.message_belongs_to_run(run_id, message_id):
             raise PlatformError(
                 error_code="POLICY_DENIED",
@@ -89,7 +103,13 @@ class FeedbackService:
                 )
             run = self._run(run_id)
             self._ensure_feedback_actor(run, actor_id)
-            metadata_snapshot = _snapshot({"eval_candidate_reason": redact_sensitive_text(reason or "")})
+            existing_metadata = feedback.get("metadata_snapshot")
+            metadata_snapshot = _snapshot(
+                {
+                    **(existing_metadata if isinstance(existing_metadata, dict) else {}),
+                    "eval_candidate_reason": redact_sensitive_text(reason or ""),
+                }
+            )
             self.store.mark_feedback_eval_candidate(feedback_event_id, metadata_snapshot)
             audit_event_id = self._audit(
                 run,

@@ -216,6 +216,53 @@ class SupabasePlatformStore(MetadataLookup):
         self.client.table("service_action_decisions").insert(payload).execute()
         return decision_id
 
+    def decide_service_action(
+        self,
+        service_action_id: str,
+        new_status: str,
+        audit_event: dict[str, Any],
+        decision: dict[str, Any],
+    ) -> tuple[str, str]:
+        status_response = (
+            self.client.table("service_actions")
+            .update({"status": new_status, "decided_at": datetime.now(UTC).isoformat()})
+            .eq("service_action_id", service_action_id)
+            .eq("status", "proposed")
+            .execute()
+        )
+        if not status_response.data:
+            raise PlatformError(
+                error_code="POLICY_DENIED",
+                message="Service action is no longer pending review",
+                component="supabase_store",
+                retryable=False,
+                details={"service_action_id": service_action_id},
+            )
+
+        try:
+            audit_event_id = self.insert_audit_event(audit_event)
+            decision_id = self.insert_service_action_decision(
+                {"audit_event_id": audit_event_id, **decision}
+            )
+        except Exception as exc:
+            try:
+                self.client.table("service_actions").update(
+                    {"status": "proposed", "decided_at": None}
+                ).eq("service_action_id", service_action_id).execute()
+            except Exception:
+                pass
+            raise PlatformError(
+                error_code="RUNTIME_ERROR",
+                message="Service action decision could not be recorded",
+                component="supabase_store",
+                retryable=True,
+                prototype_namespace=str(audit_event.get("prototype_namespace") or ""),
+                prototype_run_id=str(audit_event.get("prototype_run_id") or ""),
+                trace_id=str(audit_event.get("trace_id") or ""),
+                details={"service_action_id": service_action_id},
+            ) from exc
+        return audit_event_id, decision_id
+
     def insert_feedback_event(self, row: dict[str, Any]) -> str:
         feedback_event_id = row.get("feedback_event_id") or f"feedback_{uuid4().hex}"
         payload = {"feedback_event_id": feedback_event_id, **row}

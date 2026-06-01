@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
+import pytest
 
 import apps.api.main as api_main
 from apps.api.services.actions import ActionDecisionService
 from apps.api.services.feedback import FeedbackService
+from platform_sdk.errors import PlatformError
 
 
 class FakeActionDecisionService:
@@ -133,7 +135,8 @@ def test_eval_candidate_route() -> None:
 
 
 class ServiceStore:
-    def __init__(self) -> None:
+    def __init__(self, *, fail_decision: bool = False) -> None:
+        self.fail_decision = fail_decision
         self.service_action = {
             "service_action_id": "service_action_123",
             "prototype_run_id": "run_123",
@@ -158,6 +161,7 @@ class ServiceStore:
             "feedback_event_id": "feedback_123",
             "prototype_run_id": "run_123",
             "message_id": "message_123",
+            "metadata_snapshot": {"schema_version": "1", "redaction_status": "redacted", "source": "api"},
         }
         self.updated_status: str | None = None
         self.decisions: list[dict[str, object]] = []
@@ -187,6 +191,26 @@ class ServiceStore:
     def insert_service_action_decision(self, row: dict[str, object]) -> str:
         self.decisions.append(row)
         return "decision_123"
+
+    def decide_service_action(
+        self,
+        service_action_id: str,
+        new_status: str,
+        audit_event: dict[str, object],
+        decision: dict[str, object],
+    ) -> tuple[str, str]:
+        if self.fail_decision:
+            raise PlatformError(
+                error_code="POLICY_DENIED",
+                message="Service action is no longer pending review",
+                component="supabase_store",
+                retryable=False,
+                details={"service_action_id": service_action_id},
+            )
+        self.update_service_action_status(service_action_id, new_status)
+        audit_event_id = self.insert_audit_event(audit_event)
+        decision_id = self.insert_service_action_decision({"audit_event_id": audit_event_id, **decision})
+        return audit_event_id, decision_id
 
     def run_by_id(self, run_id: str):
         assert run_id == "run_123"
@@ -238,5 +262,27 @@ def test_feedback_service_records_and_marks_eval_candidate() -> None:
     assert store.eval_metadata == {
         "schema_version": "1",
         "redaction_status": "redacted",
+        "source": "api",
         "eval_candidate_reason": "case [REDACTED]",
     }
+
+
+def test_feedback_service_rejects_reviewer_created_feedback() -> None:
+    store = ServiceStore()
+    service = FeedbackService(store)  # type: ignore[arg-type]
+
+    with pytest.raises(Exception) as exc:
+        service.record_feedback("run_123", "local_reviewer", "message_123", "neutral", "reviewer note", False)
+
+    assert getattr(exc.value, "error_code") == "AUTH_DENIED"
+
+
+def test_action_decision_service_adds_context_to_store_policy_error() -> None:
+    store = ServiceStore(fail_decision=True)
+    service = ActionDecisionService(store)  # type: ignore[arg-type]
+
+    with pytest.raises(Exception) as exc:
+        service.decide("service_action_123", "local_reviewer", "confirm_local_only", None)
+
+    assert getattr(exc.value, "error_code") == "POLICY_DENIED"
+    assert getattr(exc.value, "prototype_run_id") == "run_123"

@@ -69,36 +69,41 @@ class ActionDecisionService:
             )
 
         new_status = "confirmed_local_only" if decision == "confirm_local_only" else "rejected"
-        self.store.update_service_action_status(action_id, new_status)
-        audit_event_id = self.store.insert_audit_event(
-            {
-                "event_type": "service_action.decided",
-                "prototype_name": action.get("prototype_name"),
-                "prototype_namespace": action.get("prototype_namespace"),
-                "prototype_version_id": action.get("prototype_version_id"),
-                "prototype_run_id": action.get("prototype_run_id"),
-                "actor_id": reviewer_actor_id,
-                "trace_id": action.get("trace_id"),
-                "environment": action.get("environment"),
-                "status": "succeeded",
-                "metadata_snapshot": _snapshot(
-                    {
-                        "service_action_id": action_id,
-                        "decision": decision,
-                    }
-                ),
-            }
-        )
-        decision_id = self.store.insert_service_action_decision(
-            {
-                "service_action_id": action_id,
-                "reviewer_actor_id": reviewer_actor_id,
-                "decision": decision,
-                "reason_redacted": redact_sensitive_text(reason or ""),
-                "metadata_snapshot": _snapshot({}),
-                "audit_event_id": audit_event_id,
-            }
-        )
+        try:
+            audit_event_id, decision_id = self.store.decide_service_action(
+                action_id,
+                new_status,
+                {
+                    "event_type": "service_action.decided",
+                    "prototype_name": action.get("prototype_name"),
+                    "prototype_namespace": action.get("prototype_namespace"),
+                    "prototype_version_id": action.get("prototype_version_id"),
+                    "prototype_run_id": action.get("prototype_run_id"),
+                    "actor_id": reviewer_actor_id,
+                    "trace_id": action.get("trace_id"),
+                    "environment": action.get("environment"),
+                    "status": "succeeded",
+                    "metadata_snapshot": _snapshot(
+                        {
+                            "service_action_id": action_id,
+                            "decision": decision,
+                        }
+                    ),
+                },
+                {
+                    "service_action_id": action_id,
+                    "reviewer_actor_id": reviewer_actor_id,
+                    "decision": decision,
+                    "reason_redacted": redact_sensitive_text(reason or ""),
+                    "metadata_snapshot": _snapshot({}),
+                },
+            )
+        except PlatformError as exc:
+            if exc.prototype_run_id is None:
+                exc.prototype_namespace = action.get("prototype_namespace")
+                exc.prototype_run_id = action.get("prototype_run_id")
+                exc.trace_id = action.get("trace_id")
+            raise
         return {
             "service_action_id": action_id,
             "service_action_decision_id": decision_id,
