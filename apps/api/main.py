@@ -14,9 +14,12 @@ from apps.api.schemas import (
     EvalCandidateRequest,
     ExecuteMessageRequest,
     FeedbackRequest,
+    StartEvaluationRequest,
 )
 from apps.api.services.actions import ActionDecisionService
+from apps.api.services.evaluations import EvaluationService
 from apps.api.services.feedback import FeedbackService
+from apps.api.services.mlflow_eval import JudgeMode, MlflowEvalAdapter
 from apps.api.services.registration import RegistrationService
 from apps.api.services.runs import RunService
 from apps.api.storage.supabase_store import SupabasePlatformStore
@@ -43,6 +46,23 @@ def registration_service(store: SupabasePlatformStore = Depends(platform_store))
 
 def run_service(store: SupabasePlatformStore = Depends(platform_store)) -> RunService:
     return RunService(store=store, prototypes_root=REPO_ROOT / "prototypes")
+
+
+def evaluation_service(
+    store: SupabasePlatformStore = Depends(platform_store),
+    runs: RunService = Depends(run_service),
+) -> EvaluationService:
+    tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+    return EvaluationService(
+        store=store,
+        run_service=runs,
+        mlflow_adapter=MlflowEvalAdapter(
+            tracking_uri=tracking_uri,
+            experiment_name="agentic-platform/support_agent",
+            judge_route_available=bool(os.getenv("PLATFORM_EVAL_JUDGE_MODEL_ALIAS")),
+        ),
+        prototypes_root=REPO_ROOT / "prototypes",
+    )
 
 
 def action_decision_service(store: SupabasePlatformStore = Depends(platform_store)) -> ActionDecisionService:
@@ -223,6 +243,37 @@ def mark_eval_candidate(
             feedback_event_id=request.feedback_event_id,
             reason=request.reason,
         )
+    except PlatformError as exc:
+        _raise_platform_error(exc)
+
+
+@app.post("/evaluations/{prototype_name}/runs")
+async def start_evaluation(
+    prototype_name: str,
+    request: StartEvaluationRequest,
+    service: EvaluationService = Depends(evaluation_service),
+) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/evaluations/runs").inc()
+    try:
+        return await service.run_evaluation(
+            prototype_name=prototype_name,
+            actor_id=request.actor_id,
+            case_ids=request.case_ids,
+            include_eval_candidates=request.include_eval_candidates,
+            judge_mode=JudgeMode(request.judge_mode),
+        )
+    except PlatformError as exc:
+        _raise_platform_error(exc)
+
+
+@app.get("/evaluations/{evaluation_run_id}")
+def read_evaluation(
+    evaluation_run_id: str,
+    service: EvaluationService = Depends(evaluation_service),
+) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/evaluations/read").inc()
+    try:
+        return service.read_evaluation(evaluation_run_id)
     except PlatformError as exc:
         _raise_platform_error(exc)
 

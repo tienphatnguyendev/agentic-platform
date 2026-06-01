@@ -43,3 +43,12 @@ class EvalCandidateRequest(BaseModel):
     message_id: str | None = Field(default=None, min_length=1)
     feedback_event_id: str | None = Field(default=None, min_length=1)
     reason: str | None = None
+
+
+class StartEvaluationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    actor_id: str = Field(min_length=1)
+    case_ids: list[str] | None = None
+    include_eval_candidates: bool = False
+    judge_mode: str = Field(default="auto", pattern="^(enabled|disabled|auto)$")
