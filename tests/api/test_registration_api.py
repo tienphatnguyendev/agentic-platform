@@ -209,6 +209,16 @@ def test_list_prototypes_route() -> None:
     assert "secret" not in repr(response.json()).lower()
 
 
+def test_platform_error_from_dependency_returns_structured_response(monkeypatch) -> None:
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+
+    response = TestClient(api_main.app, raise_server_exceptions=False).get("/prototypes")
+
+    assert response.status_code == 400
+    assert response.json()["detail"]["error_code"] == "CONFIGURATION_ERROR"
+
+
 def test_register_prototype_route() -> None:
     app = api_main.app
     app.dependency_overrides[api_main.registration_service] = lambda: FakeRegistrationService()

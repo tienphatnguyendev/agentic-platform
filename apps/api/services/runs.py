@@ -8,7 +8,7 @@ from uuid import uuid4
 from apps.api.prototype_loader import load_runtime_entrypoint
 from apps.api.storage.supabase_store import SupabasePlatformStore
 from platform_sdk import PlatformDeps, platform_context
-from platform_sdk.errors import PlatformError
+from platform_sdk.errors import PlatformError, redact_sensitive_text
 
 
 class RunService:
@@ -77,12 +77,13 @@ class RunService:
     async def execute_message(self, run_id: str, message: str) -> dict[str, object]:
         run = self._run(run_id)
         route = self.store.route_for_version(run["prototype_version_id"])
+        redacted_message = redact_sensitive_text(message)
         self.store.update_run_status(run_id, "running")
         user_message_id = self.store.insert_message(
             {
                 "role": "user",
                 "prototype_run_id": run_id,
-                "content_redacted": message,
+                "content_redacted": redacted_message,
                 "metadata_snapshot": {},
                 "status": "succeeded",
             }
@@ -122,7 +123,7 @@ class RunService:
                 result = entrypoint(message, deps)
                 if isawaitable(result):
                     result = await result
-            assistant_message = str(result)
+            assistant_message = redact_sensitive_text(str(result))
             assistant_message_id = self.store.insert_message(
                 {
                     "role": "assistant",

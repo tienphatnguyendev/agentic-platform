@@ -4,9 +4,9 @@ import os
 from inspect import isawaitable
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 from apps.api.schemas import CreateRunRequest, ExecuteMessageRequest
 from apps.api.services.registration import RegistrationService
@@ -38,12 +38,24 @@ def run_service(store: SupabasePlatformStore = Depends(platform_store)) -> RunSe
 
 
 def _raise_platform_error(error: PlatformError) -> None:
+    raise HTTPException(status_code=_platform_error_status(error), detail=error.to_dict()["error"])
+
+
+def _platform_error_status(error: PlatformError) -> int:
     status = 400
     if error.error_code in {"AUTH_REQUIRED", "AUTH_DENIED", "POLICY_DENIED"}:
         status = 403
     if error.error_code == "NOT_FOUND":
         status = 404
-    raise HTTPException(status_code=status, detail=error.to_dict()["error"])
+    return status
+
+
+@app.exception_handler(PlatformError)
+async def platform_error_handler(_request: Request, error: PlatformError) -> JSONResponse:
+    return JSONResponse(
+        status_code=_platform_error_status(error),
+        content={"detail": error.to_dict()["error"]},
+    )
 
 
 @app.get("/health")

@@ -26,6 +26,10 @@ def _redact_string(value: str) -> str:
     return _SECRET_VALUE_PATTERN.sub(_REDACTED, redacted)
 
 
+def redact_sensitive_text(value: str) -> str:
+    return _redact_string(value)
+
+
 def _redact(value: Any) -> Any:
     if isinstance(value, dict):
         return {
