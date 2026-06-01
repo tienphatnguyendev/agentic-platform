@@ -1,0 +1,25 @@
+name: support_agent
+namespace: support.local.support_agent
+display_name: Support Agent
+owner: local_builder
+environment: dev
+model_alias: support.fast
+risk_level: low
+data_classification: sample
+auth_required: true
+tools:
+  - name: support-kb.search
+    kind: database
+    mode: read
+  - name: jira.create_ticket
+    kind: service
+    mode: proposed_write
+evaluation:
+  pack: support_agent_default
+  minimum_cases: 5
+  latency_threshold_ms: 8000
+dashboard:
+  baseline_manual_minutes: 10
+promotion:
+  target: local_only
+  notes: "Not approved for UAT or production."
