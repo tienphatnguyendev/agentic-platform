@@ -8,7 +8,15 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
 from starlette.responses import JSONResponse, Response
 
-from apps.api.schemas import CreateRunRequest, ExecuteMessageRequest
+from apps.api.schemas import (
+    ActionDecisionRequest,
+    CreateRunRequest,
+    EvalCandidateRequest,
+    ExecuteMessageRequest,
+    FeedbackRequest,
+)
+from apps.api.services.actions import ActionDecisionService
+from apps.api.services.feedback import FeedbackService
 from apps.api.services.registration import RegistrationService
 from apps.api.services.runs import RunService
 from apps.api.storage.supabase_store import SupabasePlatformStore
@@ -35,6 +43,14 @@ def registration_service(store: SupabasePlatformStore = Depends(platform_store))
 
 def run_service(store: SupabasePlatformStore = Depends(platform_store)) -> RunService:
     return RunService(store=store, prototypes_root=REPO_ROOT / "prototypes")
+
+
+def action_decision_service(store: SupabasePlatformStore = Depends(platform_store)) -> ActionDecisionService:
+    return ActionDecisionService(store=store)
+
+
+def feedback_service(store: SupabasePlatformStore = Depends(platform_store)) -> FeedbackService:
+    return FeedbackService(store=store)
 
 
 def _raise_platform_error(error: PlatformError) -> None:
@@ -150,6 +166,63 @@ def read_run(run_id: str, service: RunService = Depends(run_service)) -> dict[st
     REQUESTS.labels(endpoint="/runs/read").inc()
     try:
         return service.read_run(run_id)
+    except PlatformError as exc:
+        _raise_platform_error(exc)
+
+
+@app.post("/service-actions/{action_id}/decisions")
+def decide_service_action(
+    action_id: str,
+    request: ActionDecisionRequest,
+    service: ActionDecisionService = Depends(action_decision_service),
+) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/service-actions/decisions").inc()
+    try:
+        return service.decide(
+            action_id=action_id,
+            reviewer_actor_id=request.reviewer_actor_id,
+            decision=request.decision,
+            reason=request.reason,
+        )
+    except PlatformError as exc:
+        _raise_platform_error(exc)
+
+
+@app.post("/runs/{run_id}/feedback")
+def record_run_feedback(
+    run_id: str,
+    request: FeedbackRequest,
+    service: FeedbackService = Depends(feedback_service),
+) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/runs/feedback").inc()
+    try:
+        return service.record_feedback(
+            run_id=run_id,
+            actor_id=request.actor_id,
+            message_id=request.message_id,
+            rating=request.rating,
+            comment=request.comment,
+            is_eval_candidate=request.is_eval_candidate,
+        )
+    except PlatformError as exc:
+        _raise_platform_error(exc)
+
+
+@app.post("/runs/{run_id}/eval-candidates")
+def mark_eval_candidate(
+    run_id: str,
+    request: EvalCandidateRequest,
+    service: FeedbackService = Depends(feedback_service),
+) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/runs/eval-candidates").inc()
+    try:
+        return service.mark_eval_candidate(
+            run_id=run_id,
+            actor_id=request.actor_id,
+            message_id=request.message_id,
+            feedback_event_id=request.feedback_event_id,
+            reason=request.reason,
+        )
     except PlatformError as exc:
         _raise_platform_error(exc)
 

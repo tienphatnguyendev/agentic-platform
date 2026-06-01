@@ -4,6 +4,7 @@ import importlib.util
 import inspect
 import os
 from pathlib import Path
+import sys
 import threading
 from types import ModuleType
 from uuid import uuid4
@@ -33,9 +34,15 @@ def _import_module(prototype_root: Path) -> ModuleType:
     if spec is None or spec.loader is None:
         raise _configuration_error("prototype.py could not be imported", prototype_root)
     module = importlib.util.module_from_spec(spec)
+    previous_module = sys.modules.get(module_name)
+    sys.modules[module_name] = module
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
+        if previous_module is None:
+            sys.modules.pop(module_name, None)
+        else:
+            sys.modules[module_name] = previous_module
         raise _configuration_error("prototype.py could not be imported", prototype_root) from exc
     return module
 

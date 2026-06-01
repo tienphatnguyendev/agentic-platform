@@ -14,6 +14,9 @@ tools:
   - name: jira.create_ticket
     kind: service
     mode: proposed_write
+  - name: slack.notify
+    kind: service
+    mode: local_custom_event
 evaluation:
   pack: support_agent_default
   minimum_cases: 5

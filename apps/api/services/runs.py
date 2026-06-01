@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from inspect import isawaitable
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from apps.api.prototype_loader import load_runtime_entrypoint
+from apps.api.services.platform_runtime import PlatformRuntimeAdapter
 from apps.api.storage.supabase_store import SupabasePlatformStore
-from platform_sdk import PlatformDeps, platform_context
+from platform_sdk import PlatformDeps, platform_context, platform_runtime
 from platform_sdk.errors import PlatformError, redact_sensitive_text
 
 
@@ -119,10 +121,14 @@ class RunService:
 
         try:
             entrypoint = load_runtime_entrypoint(self.prototypes_root / run["prototype_name"])
-            with platform_context(deps):
-                result = entrypoint(message, deps)
-                if isawaitable(result):
-                    result = await result
+            runtime = _ScopedPlatformRuntime(PlatformRuntimeAdapter(self.store))
+            with platform_context(deps), platform_runtime(runtime):
+                try:
+                    result = entrypoint(message, deps)
+                    if isawaitable(result):
+                        result = await result
+                finally:
+                    runtime.deactivate()
             assistant_message = redact_sensitive_text(str(result))
             assistant_message_id = self.store.insert_message(
                 {
@@ -196,6 +202,10 @@ class RunService:
             "error_code": run["error_code"],
             "messages": self.store.messages_for_run(run_id),
             "model_calls": self.store.model_calls_for_run(run_id),
+            "tool_calls": self.store.tool_calls_for_run(run_id),
+            "service_actions": self.store.service_actions_for_run(run_id),
+            "service_action_decisions": self.store.service_action_decisions_for_run(run_id),
+            "feedback_events": self.store.feedback_events_for_run(run_id),
             "audit_event_ids": [
                 event["audit_event_id"] for event in self.store.audit_events_for_run(run_id)
             ],
@@ -294,3 +304,108 @@ class RunService:
                 details={"prototype_run_id": run_id},
             )
         return run
+
+
+class _ScopedPlatformRuntime:
+    def __init__(self, runtime: PlatformRuntimeAdapter) -> None:
+        self._runtime = runtime
+        self._active = True
+
+    def deactivate(self) -> None:
+        self._active = False
+
+    def require_permission(self, deps: PlatformDeps, permission: str) -> None:
+        self._ensure_active(deps)
+        self._runtime.require_permission(deps, permission)
+
+    def current_user(self, deps: PlatformDeps):
+        self._ensure_active(deps)
+        return self._runtime.current_user(deps)
+
+    def database(self, name: str, deps: PlatformDeps) -> Any:
+        self._ensure_active(deps)
+        return _ScopedRuntimeResource(self, self._runtime.database(name, deps), deps)
+
+    def service(self, name: str, deps: PlatformDeps) -> Any:
+        self._ensure_active(deps)
+        return _ScopedRuntimeResource(self, self._runtime.service(name, deps), deps)
+
+    def record_feedback(
+        self,
+        feedback: Mapping[str, Any],
+        deps: PlatformDeps | None = None,
+    ) -> dict[str, object]:
+        self._ensure_active(deps)
+        return self._runtime.record_feedback(feedback, deps)
+
+    def _ensure_active(self, deps: PlatformDeps | None = None) -> None:
+        if self._active:
+            return
+        raise PlatformError(
+            error_code="CONFIGURATION_ERROR",
+            message="Platform runtime context is no longer active",
+            component="runs",
+            retryable=False,
+            prototype_namespace=deps.prototype_namespace if deps is not None else None,
+            prototype_run_id=deps.prototype_run_id if deps is not None else None,
+            trace_id=deps.trace_id if deps is not None else None,
+        )
+
+
+class _ScopedRuntimeResource:
+    def __init__(
+        self,
+        scope: _ScopedPlatformRuntime,
+        resource: Any,
+        deps: PlatformDeps,
+    ) -> None:
+        self._scope = scope
+        self._resource = resource
+        self._entered_resource: Any | None = None
+        self._deps = deps
+
+    async def __aenter__(self) -> _ScopedRuntimeResource:
+        self._scope._ensure_active(self._deps)
+        enter = getattr(self._resource, "__aenter__", None)
+        if enter is None:
+            self._entered_resource = self._resource
+            return self
+        entered = enter()
+        self._entered_resource = await entered if isawaitable(entered) else entered
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        resource = self._entered_resource or self._resource
+        exit_ = getattr(resource, "__aexit__", None)
+        if exit_ is None:
+            return None
+        result = exit_(exc_type, exc, tb)
+        if isawaitable(result):
+            await result
+        return None
+
+    def __getattr__(self, name: str) -> Any:
+        resource = self._entered_resource or self._resource
+        attr = getattr(resource, name)
+        if not callable(attr):
+            self._scope._ensure_active(self._deps)
+            return attr
+
+        def checked_call(*args: object, **kwargs: object) -> Any:
+            self._scope._ensure_active(self._deps)
+            result = attr(*args, **kwargs)
+            if isawaitable(result):
+                return self._checked_awaitable(result)
+            return result
+
+        return checked_call
+
+    async def _checked_awaitable(self, awaitable: Any) -> Any:
+        try:
+            self._scope._ensure_active(self._deps)
+        except Exception:
+            close = getattr(awaitable, "close", None)
+            if callable(close):
+                close()
+            raise
+        return await awaitable

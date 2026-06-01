@@ -13,7 +13,7 @@ class FakeLookup:
     def __init__(self) -> None:
         self.identities = {"local_builder"}
         self.aliases = {"support.fast"}
-        self.connectors = {"support-kb", "jira"}
+        self.connectors = {"support-kb", "jira", "slack"}
 
     def owner_exists(self, actor_id: str) -> bool:
         return actor_id in self.identities
@@ -49,6 +49,9 @@ tools:
   - name: jira.create_ticket
     kind: service
     mode: proposed_write
+  - name: slack.notify
+    kind: service
+    mode: local_custom_event
 evaluation:
   pack: support_agent_default
   minimum_cases: 5
@@ -68,8 +71,14 @@ def test_load_and_validate_manifest_accepts_support_agent(tmp_path: Path) -> Non
 
     assert manifest.name == "support_agent"
     assert manifest.namespace == "support.local.support_agent"
-    assert manifest.tools[0].connector_name == "support-kb"
-    assert manifest.tools[0].connector_action == "search"
+    assert {
+        (tool.connector_name, tool.connector_action, tool.kind, tool.mode)
+        for tool in manifest.tools
+    } == {
+        ("support-kb", "search", "database", "read"),
+        ("jira", "create_ticket", "service", "proposed_write"),
+        ("slack", "notify", "service", "local_custom_event"),
+    }
 
 
 @pytest.mark.parametrize(

@@ -337,7 +337,11 @@ def test_register_support_agent_writes_version_route_and_audit(monkeypatch: pyte
             "enabled": True,
         }
     ]
-    assert {row["tool_name"] for row in tools.data} == {"support-kb.search", "jira.create_ticket"}
+    assert {row["tool_name"] for row in tools.data} == {
+        "support-kb.search",
+        "jira.create_ticket",
+        "slack.notify",
+    }
 
 
 def test_create_run_writes_supabase_records() -> None:
