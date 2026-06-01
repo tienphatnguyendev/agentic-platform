@@ -286,6 +286,60 @@ class SupabasePlatformStore(MetadataLookup):
             {"is_eval_candidate": True, "metadata_snapshot": metadata_snapshot}
         ).eq("feedback_event_id", feedback_event_id).execute()
 
+    def insert_evaluation_run(self, row: dict[str, Any]) -> str:
+        evaluation_run_id = row.get("evaluation_run_id") or f"eval_run_{uuid4().hex}"
+        payload = {"evaluation_run_id": evaluation_run_id, **row}
+        self.client.table("evaluation_runs").insert(payload).execute()
+        return evaluation_run_id
+
+    def update_evaluation_run(self, evaluation_run_id: str, updates: dict[str, Any]) -> None:
+        payload = dict(updates)
+        if payload.get("status") in {"passed", "failed", "error"}:
+            payload["completed_at"] = datetime.now(UTC).isoformat()
+        self.client.table("evaluation_runs").update(payload).eq("evaluation_run_id", evaluation_run_id).execute()
+
+    def insert_evaluation_item(self, row: dict[str, Any]) -> str:
+        evaluation_item_id = row.get("evaluation_item_id") or f"eval_item_{uuid4().hex}"
+        payload = {"evaluation_item_id": evaluation_item_id, **row}
+        self.client.table("evaluation_items").insert(payload).execute()
+        return evaluation_item_id
+
+    def insert_evaluation_score(self, row: dict[str, Any]) -> str:
+        evaluation_score_id = row.get("evaluation_score_id") or f"eval_score_{uuid4().hex}"
+        payload = {"evaluation_score_id": evaluation_score_id, **row}
+        self.client.table("evaluation_scores").insert(payload).execute()
+        return evaluation_score_id
+
+    def evaluation_run_by_id(self, evaluation_run_id: str) -> dict[str, Any] | None:
+        response = (
+            self.client.table("evaluation_runs")
+            .select("*")
+            .eq("evaluation_run_id", evaluation_run_id)
+            .limit(1)
+            .execute()
+        )
+        return response.data[0] if response.data else None
+
+    def evaluation_items_for_run(self, evaluation_run_id: str) -> list[dict[str, Any]]:
+        response = (
+            self.client.table("evaluation_items")
+            .select("*")
+            .eq("evaluation_run_id", evaluation_run_id)
+            .order("created_at")
+            .execute()
+        )
+        return response.data or []
+
+    def evaluation_scores_for_item(self, evaluation_item_id: str) -> list[dict[str, Any]]:
+        response = (
+            self.client.table("evaluation_scores")
+            .select("*")
+            .eq("evaluation_item_id", evaluation_item_id)
+            .order("created_at")
+            .execute()
+        )
+        return response.data or []
+
     def message_belongs_to_run(self, run_id: str, message_id: str) -> bool:
         response = (
             self.client.table("chat_messages")
