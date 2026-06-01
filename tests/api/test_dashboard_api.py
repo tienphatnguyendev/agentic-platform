@@ -56,6 +56,17 @@ def test_dashboard_runs_route() -> None:
     assert response.json()["runs"][0]["prototype_run_id"] == "run_123"
 
 
+def test_dashboard_runs_route_rejects_unbounded_limit() -> None:
+    app = api_main.app
+    app.dependency_overrides[api_main.dashboard_service] = lambda: FakeDashboardService()
+    try:
+        response = TestClient(app).get("/dashboard/runs?limit=10000")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 422
+
+
 def test_dashboard_errors_route() -> None:
     app = api_main.app
     app.dependency_overrides[api_main.dashboard_service] = lambda: FakeDashboardService()
@@ -123,6 +134,10 @@ class FakeDashboardStore:
         assert prototype_name == "support_agent"
         return [row for row in self.runs if row["error_code"]]
 
+    def dashboard_error_counts(self, prototype_name: str | None = None) -> dict[str, int]:
+        assert prototype_name == "support_agent"
+        return {"AUTH_DENIED": 30}
+
 
 def test_dashboard_service_uses_authoritative_metrics_and_skips_bad_timestamps() -> None:
     service = DashboardService(FakeDashboardStore())  # type: ignore[arg-type]
@@ -146,3 +161,9 @@ def test_dashboard_service_clamps_recent_run_limit() -> None:
 
     assert len(runs) == 2
     assert store.recent_limit == 100
+
+
+def test_dashboard_service_errors_use_authoritative_error_counts() -> None:
+    service = DashboardService(FakeDashboardStore())  # type: ignore[arg-type]
+
+    assert service.errors(prototype_name="support_agent") == [{"error_code": "AUTH_DENIED", "count": 30}]

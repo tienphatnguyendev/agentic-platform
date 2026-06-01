@@ -4,7 +4,7 @@ import os
 from inspect import isawaitable
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
 from starlette.responses import JSONResponse, Response
 
@@ -295,7 +295,7 @@ def dashboard_summary(
 @app.get("/dashboard/runs")
 def dashboard_runs(
     prototype_name: str | None = None,
-    limit: int = 25,
+    limit: int = Query(default=25, ge=1, le=100),
     service: DashboardService = Depends(dashboard_service),
 ) -> dict[str, object]:
     REQUESTS.labels(endpoint="/dashboard/runs").inc()

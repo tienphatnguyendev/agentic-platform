@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import Counter
 from datetime import datetime
 from statistics import median
 from typing import Any
@@ -50,8 +49,7 @@ class DashboardService:
         return self.store.recent_runs(prototype_name=prototype_name, limit=self._bounded_limit(limit))
 
     def errors(self, prototype_name: str | None = None) -> list[dict[str, Any]]:
-        rows = self.store.error_rows_for_dashboard(prototype_name=prototype_name)
-        counts = Counter(str(row["error_code"]) for row in rows)
+        counts = self.store.dashboard_error_counts(prototype_name=prototype_name)
         return [{"error_code": error_code, "count": count} for error_code, count in sorted(counts.items())]
 
     def _latency_ms(self, run: dict[str, Any]) -> int | None:

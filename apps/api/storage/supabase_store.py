@@ -10,6 +10,20 @@ from supabase import Client, create_client
 from apps.api.manifest import MetadataLookup, PrototypeManifest
 from platform_sdk.errors import PlatformError
 
+KNOWN_DASHBOARD_ERROR_CODES = (
+    "AUTH_DENIED",
+    "AUTH_REQUIRED",
+    "CONFIGURATION_ERROR",
+    "EVALUATION_CASE_INVALID",
+    "EVALUATION_RESULT_INVALID",
+    "EVALUATION_RUNTIME_ERROR",
+    "JUDGE_MODEL_UNAVAILABLE",
+    "MLFLOW_EVALUATION_ERROR",
+    "NOT_FOUND",
+    "POLICY_DENIED",
+    "RUNTIME_ERROR",
+)
+
 
 class SupabasePlatformStore(MetadataLookup):
     def __init__(self, client: Client) -> None:
@@ -348,57 +362,74 @@ class SupabasePlatformStore(MetadataLookup):
         return response.data or []
 
     def dashboard_run_metrics(self, prototype_name: str | None = None) -> dict[str, Any]:
-        rows = self.recent_runs(prototype_name=prototype_name, limit=1000)
-        statuses = {status: 0 for status in ("created", "running", "succeeded", "failed", "cancelled")}
-        error_counts: dict[str, int] = {}
+        latency_rows = self.recent_runs(prototype_name=prototype_name, limit=1000)
         latencies: list[int] = []
-        for row in rows:
-            status = str(row.get("status"))
-            statuses[status] = statuses.get(status, 0) + 1
-            error_code = row.get("error_code")
-            if error_code:
-                error_counts[str(error_code)] = error_counts.get(str(error_code), 0) + 1
+        for row in latency_rows:
             latency_ms = self._latency_ms_for_dashboard(row)
             if latency_ms is not None:
                 latencies.append(latency_ms)
         return {
-            "run_count": len(rows),
+            "run_count": self._count_rows("prototype_runs", prototype_name=prototype_name),
             "sampled_run_count": len(latencies),
-            "succeeded_count": statuses.get("succeeded", 0),
-            "failed_count": statuses.get("failed", 0),
-            "error_counts": error_counts,
+            "succeeded_count": self._count_rows(
+                "prototype_runs",
+                prototype_name=prototype_name,
+                filters={"status": "succeeded"},
+            ),
+            "failed_count": self._count_rows(
+                "prototype_runs",
+                prototype_name=prototype_name,
+                filters={"status": "failed"},
+            ),
+            "error_counts": self.dashboard_error_counts(prototype_name=prototype_name),
             "latency_ms": latencies,
         }
 
+    def dashboard_error_counts(self, prototype_name: str | None = None) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for error_code in KNOWN_DASHBOARD_ERROR_CODES:
+            count = self._count_rows(
+                "prototype_runs",
+                prototype_name=prototype_name,
+                filters={"error_code": error_code},
+            )
+            if count:
+                counts[error_code] = count
+        return counts
+
     def dashboard_action_metrics(self, prototype_name: str | None = None) -> dict[str, Any]:
-        action_query = self.client.table("service_actions").select("status").limit(1000)
-        decision_query = self.client.table("service_action_decisions").select("service_action_decision_id").limit(1000)
-        if prototype_name:
-            action_query = action_query.eq("prototype_name", prototype_name)
-        actions = action_query.execute().data or []
-        decisions = decision_query.execute().data or []
         action_statuses: dict[str, int] = {"proposed": 0, "confirmed_local_only": 0, "rejected": 0}
-        for action in actions:
-            status = str(action.get("status"))
-            if status in action_statuses:
-                action_statuses[status] += 1
+        for status in action_statuses:
+            action_statuses[status] = self._count_rows(
+                "service_actions",
+                prototype_name=prototype_name,
+                filters={"status": status},
+            )
+        decision_query = self.client.table("service_action_decisions").select(
+            "service_action_decision_id,service_actions!inner(prototype_name)",
+            count="exact",
+        )
+        if prototype_name:
+            decision_query = decision_query.eq("service_actions.prototype_name", prototype_name)
+        decision_response = decision_query.execute()
         return {
             "proposed_actions": action_statuses,
-            "action_decisions": {"count": len(decisions)},
+            "action_decisions": {"count": int(getattr(decision_response, "count", None) or 0)},
         }
 
     def dashboard_feedback_metrics(self, prototype_name: str | None = None) -> dict[str, int]:
-        query = self.client.table("feedback_events").select("rating,is_eval_candidate").limit(1000)
-        if prototype_name:
-            query = query.eq("prototype_name", prototype_name)
-        rows = query.execute().data or []
         metrics = {"thumbs_up": 0, "thumbs_down": 0, "neutral": 0, "eval_candidates": 0}
-        for row in rows:
-            rating = str(row.get("rating"))
-            if rating in metrics:
-                metrics[rating] += 1
-            if row.get("is_eval_candidate"):
-                metrics["eval_candidates"] += 1
+        for rating in ("thumbs_up", "thumbs_down", "neutral"):
+            metrics[rating] = self._count_rows(
+                "feedback_events",
+                prototype_name=prototype_name,
+                filters={"rating": rating},
+            )
+        metrics["eval_candidates"] = self._count_rows(
+            "feedback_events",
+            prototype_name=prototype_name,
+            filters={"is_eval_candidate": True},
+        )
         return metrics
 
     def recent_runs(self, prototype_name: str | None = None, limit: int = 25) -> list[dict[str, Any]]:
@@ -421,8 +452,28 @@ class SupabasePlatformStore(MetadataLookup):
         return self.recent_runs(prototype_name=prototype_name, limit=limit)
 
     def error_rows_for_dashboard(self, prototype_name: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
-        rows = self.recent_runs(prototype_name=prototype_name, limit=limit)
-        return [row for row in rows if row.get("error_code")]
+        return [
+            {"error_code": error_code, "count": count}
+            for error_code, count in sorted(self.dashboard_error_counts(prototype_name=prototype_name).items())
+        ]
+
+    def _count_rows(
+        self,
+        table: str,
+        *,
+        prototype_name: str | None = None,
+        filters: dict[str, Any] | None = None,
+    ) -> int:
+        query = self.client.table(table).select("*", count="exact")
+        if prototype_name:
+            query = query.eq("prototype_name", prototype_name)
+        for column, value in (filters or {}).items():
+            query = query.eq(column, value)
+        response = query.execute()
+        count = getattr(response, "count", None)
+        if count is not None:
+            return int(count)
+        return len(response.data or [])
 
     def _latency_ms_for_dashboard(self, run: dict[str, Any]) -> int | None:
         started_at = run.get("started_at")
