@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 
 import pytest
 
 from apps.api.prototype_loader import dry_run_import, load_runtime_entrypoint
+from platform_sdk import PlatformDeps, platform_context, platform_runtime
 from platform_sdk.errors import PlatformError
+from platform_sdk.runtime import PlatformActor
 
 
 def _write_module(root: Path, source: str) -> None:
@@ -49,6 +52,66 @@ def test_runtime_loader_returns_entrypoint(tmp_path: Path) -> None:
     entrypoint = load_runtime_entrypoint(root)
 
     assert entrypoint.__name__ == "run_chat"
+
+
+def test_runtime_loader_supports_postponed_nested_tool_annotations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "support_agent"
+    _write_module(
+        root,
+        "from __future__ import annotations\n"
+        "from pydantic_ai import Agent, RunContext\n"
+        "from platform_sdk import PlatformDeps, current_user, platform_model, requires_auth\n"
+        "\n"
+        "@requires_auth\n"
+        "async def run_chat(message: str, deps: PlatformDeps) -> str:\n"
+        "    agent = Agent(platform_model('support.fast'), deps_type=PlatformDeps)\n"
+        "\n"
+        "    @agent.tool\n"
+        "    async def whoami(ctx: RunContext[PlatformDeps]) -> str:\n"
+        "        return current_user(ctx).actor_id\n"
+        "\n"
+        "    return 'registered'\n",
+    )
+
+    class Runtime:
+        def require_permission(self, deps: PlatformDeps, permission: str) -> None:
+            return None
+
+        def current_user(self, deps: PlatformDeps) -> PlatformActor:
+            return PlatformActor(actor_id=deps.actor_id, display_name="Local Builder", role="builder")
+
+        def database(self, name: str, deps: PlatformDeps):
+            raise AssertionError("database is not used")
+
+        def service(self, name: str, deps: PlatformDeps):
+            raise AssertionError("service is not used")
+
+        def record_feedback(self, feedback, deps=None):
+            raise AssertionError("feedback is not used")
+
+    deps = PlatformDeps(
+        prototype_run_id="run_123",
+        trace_id="trace_123",
+        prototype_namespace="support.local.support_agent",
+        prototype_version_id="version_123",
+        environment="dev",
+        actor_id="local_builder",
+        session_id="session_123",
+        model_alias="support.fast",
+        permission_snapshot_id="perm_123",
+        litellm_virtual_key_ref="env:PLATFORM_LITELLM_VIRTUAL_KEY_SUPPORT_AGENT",
+    )
+    monkeypatch.setenv("PLATFORM_REGISTRATION_DRY_RUN", "1")
+    entrypoint = load_runtime_entrypoint(root)
+
+    async def run() -> str:
+        with platform_context(deps), platform_runtime(Runtime()):
+            return await entrypoint("hello", deps)
+
+    assert asyncio.run(run()) == "registered"
 
 
 def test_dry_run_import_restores_existing_env_on_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
