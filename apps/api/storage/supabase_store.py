@@ -340,6 +340,36 @@ class SupabasePlatformStore(MetadataLookup):
         )
         return response.data or []
 
+    def list_evaluation_runs(self, prototype_name: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+        query = self.client.table("evaluation_runs").select("*").order("started_at", desc=True).limit(limit)
+        if prototype_name:
+            query = query.eq("prototype_name", prototype_name)
+        response = query.execute()
+        return response.data or []
+
+    def recent_runs(self, prototype_name: str | None = None, limit: int = 25) -> list[dict[str, Any]]:
+        query = (
+            self.client.table("prototype_runs")
+            .select(
+                "prototype_run_id,trace_id,prototype_name,prototype_namespace,prototype_version_id,"
+                "actor_id,session_id,model_alias,status,error_code,started_at,completed_at,"
+                "mlflow_run_id,mlflow_trace_id"
+            )
+            .order("started_at", desc=True)
+            .limit(limit)
+        )
+        if prototype_name:
+            query = query.eq("prototype_name", prototype_name)
+        response = query.execute()
+        return response.data or []
+
+    def all_runs_for_dashboard(self, prototype_name: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        return self.recent_runs(prototype_name=prototype_name, limit=limit)
+
+    def error_rows_for_dashboard(self, prototype_name: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        rows = self.recent_runs(prototype_name=prototype_name, limit=limit)
+        return [row for row in rows if row.get("error_code")]
+
     def message_belongs_to_run(self, run_id: str, message_id: str) -> bool:
         response = (
             self.client.table("chat_messages")

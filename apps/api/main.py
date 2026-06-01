@@ -17,6 +17,7 @@ from apps.api.schemas import (
     StartEvaluationRequest,
 )
 from apps.api.services.actions import ActionDecisionService
+from apps.api.services.dashboard import DashboardService
 from apps.api.services.evaluations import EvaluationService
 from apps.api.services.feedback import FeedbackService
 from apps.api.services.mlflow_eval import JudgeMode, MlflowEvalAdapter
@@ -63,6 +64,10 @@ def evaluation_service(
         ),
         prototypes_root=REPO_ROOT / "prototypes",
     )
+
+
+def dashboard_service(store: SupabasePlatformStore = Depends(platform_store)) -> DashboardService:
+    return DashboardService(store)
 
 
 def action_decision_service(store: SupabasePlatformStore = Depends(platform_store)) -> ActionDecisionService:
@@ -276,6 +281,34 @@ def read_evaluation(
         return service.read_evaluation(evaluation_run_id)
     except PlatformError as exc:
         _raise_platform_error(exc)
+
+
+@app.get("/dashboard/summary")
+def dashboard_summary(
+    prototype_name: str | None = None,
+    service: DashboardService = Depends(dashboard_service),
+) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/dashboard/summary").inc()
+    return service.summary(prototype_name=prototype_name)
+
+
+@app.get("/dashboard/runs")
+def dashboard_runs(
+    prototype_name: str | None = None,
+    limit: int = 25,
+    service: DashboardService = Depends(dashboard_service),
+) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/dashboard/runs").inc()
+    return {"runs": service.recent_runs(prototype_name=prototype_name, limit=limit)}
+
+
+@app.get("/dashboard/errors")
+def dashboard_errors(
+    prototype_name: str | None = None,
+    service: DashboardService = Depends(dashboard_service),
+) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/dashboard/errors").inc()
+    return {"errors": service.errors(prototype_name=prototype_name)}
 
 
 @app.get("/metrics")
