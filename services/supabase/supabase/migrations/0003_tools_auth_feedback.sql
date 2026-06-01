@@ -1,3 +1,74 @@
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'prototype_runs_evidence_identity_key'
+      and conrelid = 'prototype_runs'::regclass
+  ) then
+    alter table prototype_runs
+      add constraint prototype_runs_evidence_identity_key
+      unique (
+        prototype_run_id,
+        prototype_name,
+        prototype_namespace,
+        prototype_version_id,
+        actor_id,
+        trace_id,
+        environment
+      );
+  end if;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'chat_messages_message_run_key'
+      and conrelid = 'chat_messages'::regclass
+  ) then
+    alter table chat_messages
+      add constraint chat_messages_message_run_key
+      unique (message_id, prototype_run_id);
+  end if;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'prototype_tools_connector_action_mode_key'
+      and conrelid = 'prototype_tools'::regclass
+  ) then
+    alter table prototype_tools
+      add constraint prototype_tools_connector_action_mode_key
+      unique (
+        prototype_version_id,
+        prototype_name,
+        connector_name,
+        connector_action,
+        tool_name,
+        tool_mode
+      );
+  end if;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'prototype_connectors_connector_action_mode_key'
+      and conrelid = 'prototype_connectors'::regclass
+  ) then
+    alter table prototype_connectors
+      add constraint prototype_connectors_connector_action_mode_key
+      unique (prototype_name, connector_name, connector_action, mode);
+  end if;
+end $$;
+
 create table if not exists tool_calls (
   tool_call_id text primary key,
   prototype_run_id text not null references prototype_runs(prototype_run_id),
@@ -17,8 +88,41 @@ create table if not exists tool_calls (
   output_snapshot jsonb not null default '{}'::jsonb,
   started_at timestamptz not null default now(),
   completed_at timestamptz,
+  unique (tool_call_id, prototype_run_id),
+  foreign key (
+    prototype_run_id,
+    prototype_name,
+    prototype_namespace,
+    prototype_version_id,
+    actor_id,
+    trace_id,
+    environment
+  ) references prototype_runs(
+    prototype_run_id,
+    prototype_name,
+    prototype_namespace,
+    prototype_version_id,
+    actor_id,
+    trace_id,
+    environment
+  ),
   foreign key (prototype_version_id, prototype_name, prototype_namespace)
-    references prototype_versions(prototype_version_id, prototype_name, namespace)
+    references prototype_versions(prototype_version_id, prototype_name, namespace),
+  foreign key (
+    prototype_version_id,
+    prototype_name,
+    connector_name,
+    connector_action,
+    tool_name,
+    tool_mode
+  ) references prototype_tools(
+    prototype_version_id,
+    prototype_name,
+    connector_name,
+    connector_action,
+    tool_name,
+    tool_mode
+  )
 );
 
 create table if not exists service_actions (
@@ -32,14 +136,36 @@ create table if not exists service_actions (
   environment text not null default 'dev',
   connector_name text not null references connectors(connector_name),
   connector_action text not null,
-  tool_call_id text references tool_calls(tool_call_id),
+  connector_mode text not null default 'proposed_write' check (connector_mode = 'proposed_write'),
+  tool_call_id text,
   status text not null check (status in ('proposed', 'confirmed_local_only', 'rejected', 'expired', 'failed')),
   action_summary text not null,
   payload_snapshot jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now(),
   decided_at timestamptz,
+  foreign key (
+    prototype_run_id,
+    prototype_name,
+    prototype_namespace,
+    prototype_version_id,
+    actor_id,
+    trace_id,
+    environment
+  ) references prototype_runs(
+    prototype_run_id,
+    prototype_name,
+    prototype_namespace,
+    prototype_version_id,
+    actor_id,
+    trace_id,
+    environment
+  ),
   foreign key (prototype_version_id, prototype_name, prototype_namespace)
-    references prototype_versions(prototype_version_id, prototype_name, namespace)
+    references prototype_versions(prototype_version_id, prototype_name, namespace),
+  foreign key (prototype_name, connector_name, connector_action, connector_mode)
+    references prototype_connectors(prototype_name, connector_name, connector_action, mode),
+  foreign key (tool_call_id, prototype_run_id)
+    references tool_calls(tool_call_id, prototype_run_id)
 );
 
 create table if not exists service_action_decisions (
@@ -62,14 +188,33 @@ create table if not exists feedback_events (
   actor_id text not null references local_identities(actor_id),
   trace_id text not null,
   environment text not null default 'dev',
-  message_id text references chat_messages(message_id),
+  message_id text,
   rating text not null check (rating in ('thumbs_up', 'thumbs_down', 'neutral')),
   comment_redacted text,
   is_eval_candidate boolean not null default false,
   metadata_snapshot jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now(),
+  foreign key (
+    prototype_run_id,
+    prototype_name,
+    prototype_namespace,
+    prototype_version_id,
+    actor_id,
+    trace_id,
+    environment
+  ) references prototype_runs(
+    prototype_run_id,
+    prototype_name,
+    prototype_namespace,
+    prototype_version_id,
+    actor_id,
+    trace_id,
+    environment
+  ),
   foreign key (prototype_version_id, prototype_name, prototype_namespace)
-    references prototype_versions(prototype_version_id, prototype_name, namespace)
+    references prototype_versions(prototype_version_id, prototype_name, namespace),
+  foreign key (message_id, prototype_run_id)
+    references chat_messages(message_id, prototype_run_id)
 );
 
 create table if not exists support_kb_documents (

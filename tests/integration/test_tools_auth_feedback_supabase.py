@@ -20,6 +20,11 @@ MIGRATION_PATH = (
     / "migrations"
     / "0003_tools_auth_feedback.sql"
 )
+EXPECTED_KB_DOCUMENTS = {
+    "support_kb_refunds": "Refund policy",
+    "support_kb_password_reset": "Password reset",
+    "support_kb_billing_outage": "Billing outage handling",
+}
 TABLE_COLUMNS = {
     "tool_calls": (
         "tool_call_id",
@@ -98,6 +103,18 @@ def test_migration_defines_tools_auth_feedback_tables() -> None:
     assert "status in ('proposed', 'confirmed_local_only', 'rejected', 'expired', 'failed')" in sql
     assert "decision in ('confirm_local_only', 'reject')" in sql
     assert "rating in ('thumbs_up', 'thumbs_down', 'neutral')" in sql
+    assert "prototype_runs_evidence_identity_key" in sql
+    assert "chat_messages_message_run_key" in sql
+    assert "prototype_tools_connector_action_mode_key" in sql
+    assert "prototype_connectors_connector_action_mode_key" in sql
+    assert "references prototype_runs(" in sql
+    assert "references prototype_tools(" in sql
+    assert "connector_mode text not null default 'proposed_write' check (connector_mode = 'proposed_write')" in sql
+    assert "references prototype_connectors(prototype_name, connector_name, connector_action, mode)" in sql
+    assert "foreign key (tool_call_id, prototype_run_id)" in sql
+    assert "references tool_calls(tool_call_id, prototype_run_id)" in sql
+    assert "foreign key (message_id, prototype_run_id)" in sql
+    assert "references chat_messages(message_id, prototype_run_id)" in sql
 
 
 def test_tools_auth_feedback_tables_exist() -> None:
@@ -120,7 +137,7 @@ def test_seed_data_contains_support_kb_and_slack_local_event() -> None:
         lambda: (
             client.table("support_kb_documents")
             .select("document_id,title,enabled")
-            .eq("enabled", True)
+            .in_("document_id", list(EXPECTED_KB_DOCUMENTS))
             .execute()
         ),
         "support_kb_documents",
@@ -134,8 +151,31 @@ def test_seed_data_contains_support_kb_and_slack_local_event() -> None:
         ),
         "connectors",
     )
+    slack_tool = _execute_or_skip(
+        lambda: (
+            client.table("prototype_connectors")
+            .select("prototype_name,connector_name,connector_action,mode")
+            .eq("prototype_name", "support_agent")
+            .eq("connector_name", "slack")
+            .eq("connector_action", "notify")
+            .execute()
+        ),
+        "prototype_connectors",
+    )
 
-    assert len(kb.data) >= 3
+    kb_documents = {row["document_id"]: row for row in kb.data}
+    assert kb_documents == {
+        document_id: {"document_id": document_id, "title": title, "enabled": True}
+        for document_id, title in EXPECTED_KB_DOCUMENTS.items()
+    }
     assert slack.data == [
         {"connector_name": "slack", "connector_mode": "local_custom_event", "enabled": True}
+    ]
+    assert slack_tool.data == [
+        {
+            "prototype_name": "support_agent",
+            "connector_name": "slack",
+            "connector_action": "notify",
+            "mode": "local_custom_event",
+        }
     ]
