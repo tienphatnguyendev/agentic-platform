@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from apps.api.services.evaluations import EvaluationService
@@ -17,9 +18,9 @@ def _default_service() -> EvaluationService:
         store=store,
         run_service=run_service,
         mlflow_adapter=MlflowEvalAdapter(
-            tracking_uri="http://localhost:5000",
+            tracking_uri=os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000"),
             experiment_name="agentic-platform/support_agent",
-            judge_route_available=False,
+            judge_route_available=bool(os.getenv("PLATFORM_EVAL_JUDGE_MODEL_ALIAS")),
         ),
         prototypes_root=root / "prototypes",
     )
@@ -61,6 +62,10 @@ async def platform_eval(
     print(f"fail_count {result['fail_count']}")
     print(f"error_count {result['error_count']}")
     print(f"pass_rate {result['pass_rate']}")
+    if "latency_p50_ms" in result:
+        print(f"latency_p50_ms {result['latency_p50_ms']}")
+    if "latency_p95_ms" in result:
+        print(f"latency_p95_ms {result['latency_p95_ms']}")
     print(f"mlflow_run_id {result.get('mlflow_run_id')}")
     print("dashboard http://localhost:8501")
     return 0
