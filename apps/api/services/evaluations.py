@@ -1,0 +1,284 @@
+from __future__ import annotations
+
+from pathlib import Path
+from statistics import median
+from time import monotonic
+from typing import Any
+
+from apps.api.evaluation.cases import EvalCase, filter_eval_cases, load_eval_cases
+from apps.api.services.evaluation_scoring import PlatformScore, score_platform_contract
+from apps.api.services.mlflow_eval import JudgeMode, MlflowEvalAdapter
+from apps.api.services.runs import RunService
+from apps.api.storage.supabase_store import SupabasePlatformStore
+from platform_sdk.errors import PlatformError, redact_sensitive_text
+
+
+class EvaluationService:
+    def __init__(
+        self,
+        *,
+        store: SupabasePlatformStore,
+        run_service: RunService,
+        mlflow_adapter: MlflowEvalAdapter,
+        prototypes_root: Path,
+    ) -> None:
+        self.store = store
+        self.run_service = run_service
+        self.mlflow_adapter = mlflow_adapter
+        self.prototypes_root = prototypes_root
+
+    async def run_evaluation(
+        self,
+        *,
+        prototype_name: str,
+        actor_id: str,
+        case_ids: list[str] | None,
+        include_eval_candidates: bool,
+        judge_mode: JudgeMode,
+    ) -> dict[str, Any]:
+        prototype = self._active_prototype(prototype_name)
+        version = self._active_version(prototype)
+        cases = filter_eval_cases(load_eval_cases(self.prototypes_root / prototype_name), case_ids)
+        evaluation_run_id = self.store.insert_evaluation_run(
+            {
+                "prototype_name": prototype["name"],
+                "prototype_namespace": prototype["namespace"],
+                "prototype_version_id": version["prototype_version_id"],
+                "actor_id": actor_id,
+                "environment": prototype.get("environment", "dev"),
+                "status": "running",
+                "case_count": len(cases),
+                "summary_snapshot": {
+                    "schema_version": "1",
+                    "include_eval_candidates": include_eval_candidates,
+                },
+            }
+        )
+        self._audit(prototype, version, actor_id, evaluation_run_id, "evaluation.started", "succeeded", None, {})
+
+        case_runs: dict[str, dict[str, Any]] = {}
+        platform_scores: list[PlatformScore] = []
+        latencies: dict[str, int] = {}
+
+        for case in cases:
+            started = monotonic()
+            run_read_model = await self._run_case(prototype_name, version["prototype_version_id"], case)
+            latencies[case.case_id] = int((monotonic() - started) * 1000)
+            case_runs[case.case_id] = run_read_model
+            platform_scores.append(score_platform_contract(case, run_read_model))
+
+        mlflow_result = self.mlflow_adapter.evaluate_cases(
+            cases=cases,
+            predict_fn=lambda record: {"record": record},
+            platform_scores=platform_scores,
+            judge_mode=judge_mode,
+        )
+
+        platform_scores_by_case = {
+            case.case_id: score for case, score in zip(cases, platform_scores, strict=True)
+        }
+        mlflow_results_by_case = {result.case_id: result for result in mlflow_result.case_results}
+        pass_count = 0
+        fail_count = 0
+        error_count = 0
+        reason_code_counts: dict[str, int] = {}
+
+        for case in cases:
+            run_read_model = case_runs[case.case_id]
+            score = platform_scores_by_case[case.case_id]
+            case_result = mlflow_results_by_case[case.case_id]
+            status = "passed" if score.passed else "failed"
+            if run_read_model.get("status") == "failed" and not case.expectations.get("expected_error_code"):
+                status = "error"
+
+            if status == "passed":
+                pass_count += 1
+            elif status == "failed":
+                fail_count += 1
+            else:
+                error_count += 1
+
+            for reason_code in [*case_result.reason_codes, *mlflow_result.reason_codes]:
+                reason_code_counts[reason_code] = reason_code_counts.get(reason_code, 0) + 1
+
+            evaluation_item_id = self.store.insert_evaluation_item(
+                {
+                    "evaluation_run_id": evaluation_run_id,
+                    "case_id": case.case_id,
+                    "case_name": case.name,
+                    "case_type": case.case_type,
+                    "prototype_run_id": run_read_model.get("prototype_run_id"),
+                    "trace_id": run_read_model.get("trace_id"),
+                    "mlflow_run_id": case_result.mlflow_run_id,
+                    "mlflow_trace_id": case_result.mlflow_trace_id,
+                    "status": status,
+                    "hard_failure": case.hard_failure,
+                    "latency_ms": latencies[case.case_id],
+                    "reason_codes": case_result.reason_codes,
+                    "score_summary": case_result.score_summary,
+                    "expectations_snapshot": {"schema_version": "1", **case.expectations},
+                    "output_snapshot": {
+                        "schema_version": "1",
+                        "redaction_status": "redacted",
+                        "status": run_read_model.get("status"),
+                        "error_code": run_read_model.get("error_code"),
+                        "assistant_messages": [
+                            redact_sensitive_text(str(message.get("content_redacted", "")))
+                            for message in run_read_model.get("messages", [])
+                            if message.get("role") == "assistant"
+                        ],
+                    },
+                }
+            )
+            self.store.insert_evaluation_score(
+                {
+                    "evaluation_item_id": evaluation_item_id,
+                    "scorer_name": score.scorer_name,
+                    "scorer_kind": score.scorer_kind,
+                    "score_value": score.score_value,
+                    "passed": score.passed,
+                    "rationale_redacted": score.rationale_redacted,
+                    "metadata_snapshot": score.metadata_snapshot,
+                }
+            )
+
+        status = "passed" if fail_count == 0 and error_count == 0 else "failed"
+        summary = self._summary(latencies=list(latencies.values()))
+        pass_rate = pass_count / len(cases) if cases else 0
+        self.store.update_evaluation_run(
+            evaluation_run_id,
+            {
+                "status": status,
+                "pass_count": pass_count,
+                "fail_count": fail_count,
+                "error_count": error_count,
+                "pass_rate": pass_rate,
+                "latency_min_ms": summary["latency_min_ms"],
+                "latency_p50_ms": summary["latency_p50_ms"],
+                "latency_p95_ms": summary["latency_p95_ms"],
+                "latency_max_ms": summary["latency_max_ms"],
+                "reason_code_counts": reason_code_counts,
+                "mlflow_experiment_id": mlflow_result.mlflow_experiment_id,
+                "mlflow_run_id": mlflow_result.mlflow_run_id,
+                "mlflow_dataset_id": mlflow_result.mlflow_dataset_id,
+                "summary_snapshot": {"schema_version": "1", "judge_mode": judge_mode.value},
+            },
+        )
+        self._audit(
+            prototype,
+            version,
+            actor_id,
+            evaluation_run_id,
+            "evaluation.completed",
+            "succeeded",
+            None,
+            {"status": status},
+        )
+        return {
+            "evaluation_run_id": evaluation_run_id,
+            "prototype_name": prototype_name,
+            "prototype_version_id": version["prototype_version_id"],
+            "status": status,
+            "case_count": len(cases),
+            "pass_count": pass_count,
+            "fail_count": fail_count,
+            "error_count": error_count,
+            "pass_rate": pass_rate,
+            "mlflow_run_id": mlflow_result.mlflow_run_id,
+        }
+
+    async def _run_case(self, prototype_name: str, prototype_version_id: str, case: EvalCase) -> dict[str, Any]:
+        run = self.run_service.create_run(
+            prototype_name=prototype_name,
+            actor_id=case.actor_id,
+            session_id=None,
+            prototype_version_id=prototype_version_id,
+        )
+        try:
+            await self.run_service.execute_message(run["prototype_run_id"], case.input)
+        except PlatformError:
+            pass
+        return self.run_service.read_run(run["prototype_run_id"])
+
+    def read_evaluation(self, evaluation_run_id: str) -> dict[str, Any]:
+        run = self.store.evaluation_run_by_id(evaluation_run_id)
+        if run is None:
+            raise PlatformError(
+                error_code="NOT_FOUND",
+                message="Evaluation run was not found",
+                component="evaluations",
+                retryable=False,
+                details={"evaluation_run_id": evaluation_run_id},
+            )
+        items = self.store.evaluation_items_for_run(evaluation_run_id)
+        return {**run, "items": items}
+
+    def _active_prototype(self, name: str) -> dict[str, Any]:
+        prototype = self.store.active_prototype(name)
+        if not prototype or not prototype.get("active_version_id"):
+            raise PlatformError(
+                error_code="POLICY_DENIED",
+                message="Prototype is not available for evaluation",
+                component="evaluations",
+                retryable=False,
+                details={"prototype_name": name},
+            )
+        return prototype
+
+    def _active_version(self, prototype: dict[str, Any]) -> dict[str, Any]:
+        version = self.store.version_by_id(prototype["active_version_id"])
+        if not version or version.get("status") != "active":
+            raise PlatformError(
+                error_code="POLICY_DENIED",
+                message="Prototype active version is not available for evaluation",
+                component="evaluations",
+                retryable=False,
+                details={"prototype_name": prototype["name"]},
+            )
+        return version
+
+    def _audit(
+        self,
+        prototype: dict[str, Any],
+        version: dict[str, Any],
+        actor_id: str,
+        evaluation_run_id: str,
+        event_type: str,
+        status: str,
+        error_code: str | None,
+        metadata: dict[str, Any],
+    ) -> str:
+        return self.store.insert_audit_event(
+            {
+                "event_type": event_type,
+                "prototype_name": prototype["name"],
+                "prototype_namespace": prototype["namespace"],
+                "prototype_version_id": version["prototype_version_id"],
+                "actor_id": actor_id,
+                "environment": prototype.get("environment", "dev"),
+                "status": status,
+                "error_code": error_code,
+                "metadata_snapshot": {
+                    "schema_version": "1",
+                    "evaluation_run_id": evaluation_run_id,
+                    **metadata,
+                },
+            }
+        )
+
+    def _summary(self, latencies: list[int]) -> dict[str, int | None]:
+        if not latencies:
+            return {
+                "latency_min_ms": None,
+                "latency_p50_ms": None,
+                "latency_p95_ms": None,
+                "latency_max_ms": None,
+            }
+        ordered = sorted(latencies)
+        p95_index = min(len(ordered) - 1, int(round((len(ordered) - 1) * 0.95)))
+        return {
+            "latency_min_ms": ordered[0],
+            "latency_p50_ms": int(median(ordered)),
+            "latency_p95_ms": ordered[p95_index],
+            "latency_max_ms": ordered[-1],
+        }
