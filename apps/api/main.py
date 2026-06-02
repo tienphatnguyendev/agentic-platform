@@ -4,7 +4,7 @@ import os
 from inspect import isawaitable
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
 from starlette.responses import JSONResponse, Response
 
@@ -14,9 +14,13 @@ from apps.api.schemas import (
     EvalCandidateRequest,
     ExecuteMessageRequest,
     FeedbackRequest,
+    StartEvaluationRequest,
 )
 from apps.api.services.actions import ActionDecisionService
+from apps.api.services.dashboard import DashboardService
+from apps.api.services.evaluations import EvaluationService
 from apps.api.services.feedback import FeedbackService
+from apps.api.services.mlflow_eval import JudgeMode, MlflowEvalAdapter
 from apps.api.services.registration import RegistrationService
 from apps.api.services.runs import RunService
 from apps.api.storage.supabase_store import SupabasePlatformStore
@@ -43,6 +47,27 @@ def registration_service(store: SupabasePlatformStore = Depends(platform_store))
 
 def run_service(store: SupabasePlatformStore = Depends(platform_store)) -> RunService:
     return RunService(store=store, prototypes_root=REPO_ROOT / "prototypes")
+
+
+def evaluation_service(
+    store: SupabasePlatformStore = Depends(platform_store),
+    runs: RunService = Depends(run_service),
+) -> EvaluationService:
+    tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+    return EvaluationService(
+        store=store,
+        run_service=runs,
+        mlflow_adapter=MlflowEvalAdapter(
+            tracking_uri=tracking_uri,
+            experiment_name="agentic-platform/support_agent",
+            judge_route_available=bool(os.getenv("PLATFORM_EVAL_JUDGE_MODEL_ALIAS")),
+        ),
+        prototypes_root=REPO_ROOT / "prototypes",
+    )
+
+
+def dashboard_service(store: SupabasePlatformStore = Depends(platform_store)) -> DashboardService:
+    return DashboardService(store)
 
 
 def action_decision_service(store: SupabasePlatformStore = Depends(platform_store)) -> ActionDecisionService:
@@ -225,6 +250,65 @@ def mark_eval_candidate(
         )
     except PlatformError as exc:
         _raise_platform_error(exc)
+
+
+@app.post("/evaluations/{prototype_name}/runs")
+async def start_evaluation(
+    prototype_name: str,
+    request: StartEvaluationRequest,
+    service: EvaluationService = Depends(evaluation_service),
+) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/evaluations/runs").inc()
+    try:
+        return await service.run_evaluation(
+            prototype_name=prototype_name,
+            actor_id=request.actor_id,
+            case_ids=request.case_ids,
+            include_eval_candidates=request.include_eval_candidates,
+            judge_mode=JudgeMode(request.judge_mode),
+        )
+    except PlatformError as exc:
+        _raise_platform_error(exc)
+
+
+@app.get("/evaluations/{evaluation_run_id}")
+def read_evaluation(
+    evaluation_run_id: str,
+    service: EvaluationService = Depends(evaluation_service),
+) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/evaluations/read").inc()
+    try:
+        return service.read_evaluation(evaluation_run_id)
+    except PlatformError as exc:
+        _raise_platform_error(exc)
+
+
+@app.get("/dashboard/summary")
+def dashboard_summary(
+    prototype_name: str | None = None,
+    service: DashboardService = Depends(dashboard_service),
+) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/dashboard/summary").inc()
+    return service.summary(prototype_name=prototype_name)
+
+
+@app.get("/dashboard/runs")
+def dashboard_runs(
+    prototype_name: str | None = None,
+    limit: int = Query(default=25, ge=1, le=100),
+    service: DashboardService = Depends(dashboard_service),
+) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/dashboard/runs").inc()
+    return {"runs": service.recent_runs(prototype_name=prototype_name, limit=limit)}
+
+
+@app.get("/dashboard/errors")
+def dashboard_errors(
+    prototype_name: str | None = None,
+    service: DashboardService = Depends(dashboard_service),
+) -> dict[str, object]:
+    REQUESTS.labels(endpoint="/dashboard/errors").inc()
+    return {"errors": service.errors(prototype_name=prototype_name)}
 
 
 @app.get("/metrics")

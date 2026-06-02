@@ -189,6 +189,7 @@ class RunService:
 
     def read_run(self, run_id: str) -> dict[str, object]:
         run = self._run(run_id)
+        audit_events = self.store.audit_events_for_run(run_id)
         return {
             "prototype_run_id": run["prototype_run_id"],
             "trace_id": run["trace_id"],
@@ -206,9 +207,8 @@ class RunService:
             "service_actions": self.store.service_actions_for_run(run_id),
             "service_action_decisions": self.store.service_action_decisions_for_run(run_id),
             "feedback_events": self.store.feedback_events_for_run(run_id),
-            "audit_event_ids": [
-                event["audit_event_id"] for event in self.store.audit_events_for_run(run_id)
-            ],
+            "audit_events": audit_events,
+            "audit_event_ids": [event["audit_event_id"] for event in audit_events],
         }
 
     def _insert_message_failed_audit(

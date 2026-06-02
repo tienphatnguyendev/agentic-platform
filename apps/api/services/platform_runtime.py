@@ -389,6 +389,18 @@ class SupportKnowledgeBaseConnector:
             results = self.runtime.store.search_support_kb(query, selected_limit)
             output = {"results": results, "count": len(results)}
             self.runtime.update_tool_call(tool_call_id, "succeeded", None, _snapshot(output))
+            self.runtime._audit(
+                self.deps,
+                "connector.tool_call.succeeded",
+                "succeeded",
+                None,
+                {
+                    "tool_call_id": tool_call_id,
+                    "connector_name": "support-kb",
+                    "connector_action": "search",
+                    "result_count": len(results),
+                },
+            )
             return results
         except Exception as exc:
             raise self.runtime.fail_tool_call(self.deps, tool_call_id, "support-kb", exc) from exc

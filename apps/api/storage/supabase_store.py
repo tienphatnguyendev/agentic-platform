@@ -10,6 +10,21 @@ from supabase import Client, create_client
 from apps.api.manifest import MetadataLookup, PrototypeManifest
 from platform_sdk.errors import PlatformError
 
+KNOWN_DASHBOARD_ERROR_CODES = (
+    "AUTH_DENIED",
+    "AUTH_REQUIRED",
+    "CONFIGURATION_ERROR",
+    "CONNECTOR_ERROR",
+    "EVALUATION_CASE_INVALID",
+    "EVALUATION_RESULT_INVALID",
+    "EVALUATION_RUNTIME_ERROR",
+    "JUDGE_MODEL_UNAVAILABLE",
+    "MLFLOW_EVALUATION_ERROR",
+    "NOT_FOUND",
+    "POLICY_DENIED",
+    "RUNTIME_ERROR",
+)
+
 
 class SupabasePlatformStore(MetadataLookup):
     def __init__(self, client: Client) -> None:
@@ -286,6 +301,193 @@ class SupabasePlatformStore(MetadataLookup):
             {"is_eval_candidate": True, "metadata_snapshot": metadata_snapshot}
         ).eq("feedback_event_id", feedback_event_id).execute()
 
+    def insert_evaluation_run(self, row: dict[str, Any]) -> str:
+        evaluation_run_id = row.get("evaluation_run_id") or f"eval_run_{uuid4().hex}"
+        payload = {"evaluation_run_id": evaluation_run_id, **row}
+        self.client.table("evaluation_runs").insert(payload).execute()
+        return evaluation_run_id
+
+    def update_evaluation_run(self, evaluation_run_id: str, updates: dict[str, Any]) -> None:
+        payload = dict(updates)
+        if payload.get("status") in {"passed", "failed", "error"}:
+            payload["completed_at"] = datetime.now(UTC).isoformat()
+        self.client.table("evaluation_runs").update(payload).eq("evaluation_run_id", evaluation_run_id).execute()
+
+    def insert_evaluation_item(self, row: dict[str, Any]) -> str:
+        evaluation_item_id = row.get("evaluation_item_id") or f"eval_item_{uuid4().hex}"
+        payload = {"evaluation_item_id": evaluation_item_id, **row}
+        self.client.table("evaluation_items").insert(payload).execute()
+        return evaluation_item_id
+
+    def insert_evaluation_score(self, row: dict[str, Any]) -> str:
+        evaluation_score_id = row.get("evaluation_score_id") or f"eval_score_{uuid4().hex}"
+        payload = {"evaluation_score_id": evaluation_score_id, **row}
+        self.client.table("evaluation_scores").insert(payload).execute()
+        return evaluation_score_id
+
+    def evaluation_run_by_id(self, evaluation_run_id: str) -> dict[str, Any] | None:
+        response = (
+            self.client.table("evaluation_runs")
+            .select("*")
+            .eq("evaluation_run_id", evaluation_run_id)
+            .limit(1)
+            .execute()
+        )
+        return response.data[0] if response.data else None
+
+    def evaluation_items_for_run(self, evaluation_run_id: str) -> list[dict[str, Any]]:
+        response = (
+            self.client.table("evaluation_items")
+            .select("*")
+            .eq("evaluation_run_id", evaluation_run_id)
+            .order("created_at")
+            .execute()
+        )
+        return response.data or []
+
+    def evaluation_scores_for_item(self, evaluation_item_id: str) -> list[dict[str, Any]]:
+        response = (
+            self.client.table("evaluation_scores")
+            .select("*")
+            .eq("evaluation_item_id", evaluation_item_id)
+            .order("created_at")
+            .execute()
+        )
+        return response.data or []
+
+    def list_evaluation_runs(self, prototype_name: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+        query = self.client.table("evaluation_runs").select("*").order("started_at", desc=True).limit(limit)
+        if prototype_name:
+            query = query.eq("prototype_name", prototype_name)
+        response = query.execute()
+        return response.data or []
+
+    def dashboard_run_metrics(self, prototype_name: str | None = None) -> dict[str, Any]:
+        latency_rows = self.recent_runs(prototype_name=prototype_name, limit=1000)
+        latencies: list[int] = []
+        for row in latency_rows:
+            latency_ms = self._latency_ms_for_dashboard(row)
+            if latency_ms is not None:
+                latencies.append(latency_ms)
+        return {
+            "run_count": self._count_rows("prototype_runs", prototype_name=prototype_name),
+            "sampled_run_count": len(latencies),
+            "succeeded_count": self._count_rows(
+                "prototype_runs",
+                prototype_name=prototype_name,
+                filters={"status": "succeeded"},
+            ),
+            "failed_count": self._count_rows(
+                "prototype_runs",
+                prototype_name=prototype_name,
+                filters={"status": "failed"},
+            ),
+            "error_counts": self.dashboard_error_counts(prototype_name=prototype_name),
+            "latency_ms": latencies,
+        }
+
+    def dashboard_error_counts(self, prototype_name: str | None = None) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for error_code in KNOWN_DASHBOARD_ERROR_CODES:
+            count = self._count_rows(
+                "prototype_runs",
+                prototype_name=prototype_name,
+                filters={"error_code": error_code},
+            )
+            if count:
+                counts[error_code] = count
+        return counts
+
+    def dashboard_action_metrics(self, prototype_name: str | None = None) -> dict[str, Any]:
+        action_statuses: dict[str, int] = {"proposed": 0, "confirmed_local_only": 0, "rejected": 0}
+        for status in action_statuses:
+            action_statuses[status] = self._count_rows(
+                "service_actions",
+                prototype_name=prototype_name,
+                filters={"status": status},
+            )
+        decision_query = self.client.table("service_action_decisions").select(
+            "service_action_decision_id,service_actions!inner(prototype_name)",
+            count="exact",
+        )
+        if prototype_name:
+            decision_query = decision_query.eq("service_actions.prototype_name", prototype_name)
+        decision_response = decision_query.execute()
+        return {
+            "proposed_actions": action_statuses,
+            "action_decisions": {"count": int(getattr(decision_response, "count", None) or 0)},
+        }
+
+    def dashboard_feedback_metrics(self, prototype_name: str | None = None) -> dict[str, int]:
+        metrics = {"thumbs_up": 0, "thumbs_down": 0, "neutral": 0, "eval_candidates": 0}
+        for rating in ("thumbs_up", "thumbs_down", "neutral"):
+            metrics[rating] = self._count_rows(
+                "feedback_events",
+                prototype_name=prototype_name,
+                filters={"rating": rating},
+            )
+        metrics["eval_candidates"] = self._count_rows(
+            "feedback_events",
+            prototype_name=prototype_name,
+            filters={"is_eval_candidate": True},
+        )
+        return metrics
+
+    def recent_runs(self, prototype_name: str | None = None, limit: int = 25) -> list[dict[str, Any]]:
+        query = (
+            self.client.table("prototype_runs")
+            .select(
+                "prototype_run_id,trace_id,prototype_name,prototype_namespace,prototype_version_id,"
+                "actor_id,session_id,model_alias,status,error_code,started_at,completed_at,"
+                "mlflow_run_id,mlflow_trace_id"
+            )
+            .order("started_at", desc=True)
+            .limit(limit)
+        )
+        if prototype_name:
+            query = query.eq("prototype_name", prototype_name)
+        response = query.execute()
+        return response.data or []
+
+    def all_runs_for_dashboard(self, prototype_name: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        return self.recent_runs(prototype_name=prototype_name, limit=limit)
+
+    def error_rows_for_dashboard(self, prototype_name: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        return [
+            {"error_code": error_code, "count": count}
+            for error_code, count in sorted(self.dashboard_error_counts(prototype_name=prototype_name).items())
+        ]
+
+    def _count_rows(
+        self,
+        table: str,
+        *,
+        prototype_name: str | None = None,
+        filters: dict[str, Any] | None = None,
+    ) -> int:
+        query = self.client.table(table).select("*", count="exact")
+        if prototype_name:
+            query = query.eq("prototype_name", prototype_name)
+        for column, value in (filters or {}).items():
+            query = query.eq(column, value)
+        response = query.execute()
+        count = getattr(response, "count", None)
+        if count is not None:
+            return int(count)
+        return len(response.data or [])
+
+    def _latency_ms_for_dashboard(self, run: dict[str, Any]) -> int | None:
+        started_at = run.get("started_at")
+        completed_at = run.get("completed_at")
+        if not started_at or not completed_at:
+            return None
+        try:
+            start = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
+            end = datetime.fromisoformat(str(completed_at).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return max(0, int((end - start).total_seconds() * 1000))
+
     def message_belongs_to_run(self, run_id: str, message_id: str) -> bool:
         response = (
             self.client.table("chat_messages")
@@ -402,6 +604,46 @@ class SupabasePlatformStore(MetadataLookup):
             .execute()
         )
         return response.data or []
+
+    def eval_candidate_feedback(self, prototype_name: str) -> list[dict[str, Any]]:
+        response = (
+            self.client.table("feedback_events")
+            .select(
+                "feedback_event_id,prototype_run_id,prototype_name,prototype_namespace,prototype_version_id,"
+                "actor_id,message_id,rating,comment_redacted,metadata_snapshot,created_at"
+            )
+            .eq("prototype_name", prototype_name)
+            .eq("is_eval_candidate", True)
+            .order("created_at")
+            .execute()
+        )
+        candidates: list[dict[str, Any]] = []
+        for row in response.data or []:
+            input_redacted = self._candidate_input_for_feedback(
+                self.messages_for_run(str(row["prototype_run_id"])),
+                row.get("message_id"),
+            )
+            if input_redacted:
+                candidates.append({**row, "input_redacted": input_redacted})
+        return candidates
+
+    @staticmethod
+    def _candidate_input_for_feedback(messages: list[dict[str, Any]], message_id: object) -> str | None:
+        if isinstance(message_id, str):
+            for index, message in enumerate(messages):
+                if message.get("message_id") != message_id:
+                    continue
+                if message.get("role") == "user":
+                    return str(message.get("content_redacted", "")).strip() or None
+                for previous in reversed(messages[:index]):
+                    if previous.get("role") == "user":
+                        return str(previous.get("content_redacted", "")).strip() or None
+                return None
+
+        for message in reversed(messages):
+            if message.get("role") == "user":
+                return str(message.get("content_redacted", "")).strip() or None
+        return None
 
     def audit_events_for_run(self, run_id: str) -> list[dict[str, Any]]:
         response = (
