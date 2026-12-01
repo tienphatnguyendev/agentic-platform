@@ -42,15 +42,26 @@ Implemented now:
 - FastAPI Platform API with health, public config, prototype registration, run creation, message execution, and metrics endpoints.
 - Supabase-backed prototype registry, versioning, model routes, runs, messages, model calls, sessions, and audit events.
 - Builder SDK primitives: `PlatformDeps`, `platform_context`, `platform_model`, `PlatformError`, redaction helpers.
-- Starter prototype: `support_agent`.
+- Support agent with policy lookup, local Jira drafts, and reviewer approval.
+- Streamlit chat testbench and evaluation dashboard.
+- Evaluation replay through the regular chat runtime, with platform checks and MLflow batch metrics.
 - Tests for SDK, API, CLI, config, and Supabase-live flows.
 
-Planned or incomplete:
+Planned work includes the handoff bundle command and deployment overlays for test and production environments.
 
-- Full chat testbench UI beyond the current health shell.
-- Connector execution wrappers for knowledge base and proposed Jira/Slack writes.
-- Evaluation runner and handoff bundle command.
-- Production or UAT deployment overlays.
+## Support agent walkthrough
+
+The demo uses sample policies, local identities, and five fictional support scenarios. The Jira and Slack connectors simulate their actions locally.
+
+- [Support agent and evaluation cases](prototypes/support_agent/) show policy lookup, billing escalation, and access checks.
+- [Evaluation service](apps/api/services/evaluations.py) replays cases through the same run service as chat.
+- [Approval and feedback tests](tests/api/test_actions_feedback_api.py) show how the platform records decisions on proposed Jira actions.
+
+With the [local platform](#start-the-local-platform) running and a model route configured, replay the sample cases with:
+
+```bash
+uv run platform eval support_agent --judge-mode disabled
+```
 
 ## Architecture
 
@@ -439,7 +450,7 @@ Runbooks:
 
 - `docs/runbooks/local-stack-boots.md`
 
-Archived legacy implementation and specs live under `docs/archive/`. They are historical context only and should not drive new development unless a requirement is deliberately reintroduced into the active design.
+The [original implementation notes](docs/implementation/) and [platform specifications](docs/specs/platform/) describe earlier design decisions.
 
 ## Production Standard, Local Scope
 
@@ -454,3 +465,7 @@ This repository uses production-style boundaries even in local mode:
 - Tests cover SDK contracts, registration, API behavior, CLI behavior, and local stack configuration.
 
 That does not mean the current stack is production-ready. Treat local records as evidence for team hardening, not as UAT or production approval.
+
+## Third-party notices
+
+The Claude Code skills in `.claude/skills/` come from [Superpowers](https://github.com/obra/superpowers/tree/f2cbfbefebbfef77321e4c9abc9e949826bea9d7). The session-start hook was adapted from that project. See the [upstream MIT license](.claude/LICENSE).

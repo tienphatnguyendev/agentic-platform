@@ -17,7 +17,7 @@ jobs:
         run: PYTHONPATH=platform:backend uv run pytest tests -m "not supabase_live" -v
       - name: Secret scan high-confidence patterns
         run: |
-          if grep -RInE \
+          if grep -RiqE \
             --exclude="*.py" \
             --exclude="uv.lock" \
             --exclude-dir=".git" \
